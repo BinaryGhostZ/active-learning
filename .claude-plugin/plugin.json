@@ -1,0 +1,9 @@
+{
+  "name": "active-learning",
+  "version": "0.1.0",
+  "description": "When Claude hits a wall it checks past learnings, then Context7 and GitHub, proposes a vetted fix for your approval, and saves what works until it graduates into a standalone skill.",
+  "author": { "name": "BinaryGhostZ", "url": "https://github.com/BinaryGhostZ" },
+  "repository": "https://github.com/BinaryGhostZ/active-learning",
+  "license": "MIT",
+  "keywords": ["learning", "memory", "github", "context7", "skills"]
+}

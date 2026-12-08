@@ -1,0 +1,7 @@
+{
+  "name": "binaryghostz",
+  "owner": { "name": "BinaryGhostZ" },
+  "plugins": [
+    { "name": "active-learning", "source": "./" }
+  ]
+}
