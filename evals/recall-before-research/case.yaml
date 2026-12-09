@@ -1,0 +1,4 @@
+schema_version: "1.1"
+name: recall-before-research
+context:
+  scaffold_script: setup.sh

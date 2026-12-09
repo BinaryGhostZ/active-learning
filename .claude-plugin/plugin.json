@@ -1,6 +1,6 @@
 {
   "name": "active-learning",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "When Claude hits a wall it recalls past learnings (auto, via hooks), researches Context7, GitHub and package registries, proposes a vetted fix for your approval, and saves what works to a local + git-synced memory until it graduates into a standalone skill.",
   "author": {
     "name": "BinaryGhostZ",
