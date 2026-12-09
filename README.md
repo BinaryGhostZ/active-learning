@@ -39,7 +39,7 @@
 
 **أي agent بيقرا SKILL.md** (Codex, Cursor, Gemini CLI...): انسخ `skills/active-learning`.
 
-المتطلبات: Python 3.8+ و git. `gh` و `GITHUB_TOKEN` و Context7 اختياريين.
+المتطلبات: Python 3.10+ و git. `gh` و `GITHUB_TOKEN` و Context7 اختياريين.
 
 ### الذاكرة والـ backup (مرة واحدة على كل جهاز)
 ```
@@ -90,11 +90,21 @@ npx ctx7 setup --claude
 A Claude skill + Claude Code plugin + MCP server that turns "I'm stuck" into a learning loop that persists:
 **recall** (auto-injected on every prompt, known errors matched on every tool failure) → **research** (Context7, GitHub repos/code/health, NuGet/npm/crates/PyPI) → **propose** with reasons, rejected alternatives, risks, isolated trial and exact commands → run **only after approval** → **persist** (local folder + your own git repo, conflict-free multi-device sync, secret redaction, project scoping, staleness checks) → **promote** to a verified standalone skill after 5 uses or 2 evolutions. A Stop hook asks Claude to save what it learned after a struggle; optional local embeddings (LM Studio/Ollama) give meaning-based, cross-language recall; the MCP server shares one store with Claude Desktop, Cursor, Codex and any MCP client.
 
+## Testing
+```
+python -m unittest discover -s tests -v                              # scripts, hooks, MCP, git sync, embeddings
+AL_NET_TESTS=1 python -m unittest tests.test_active_learning.Research  # live GitHub/NuGet/npm/crates/PyPI
+claude plugin eval . --allow-tools Bash WebSearch WebFetch --scaffold  # Claude's behaviour, with vs without the plugin
+```
+CI runs the unit tests on Windows, macOS and Linux (Python 3.10 and 3.13). The eval cases are described in [evals/README.md](evals/README.md).
+
 ## Layout
 ```
 .claude-plugin/              plugin + marketplace manifests
 hooks/hooks.json             UserPromptSubmit (recall), PostToolUseFailure (known errors, stuck detector), Stop (save nudge)
 commands/                    /learn, /learnings
+evals/                       claude plugin eval cases (approval gate, recall, dead ends, noise, corrections)
+tests/                       deterministic tests + .github/workflows/test.yml
 skills/active-learning/
   SKILL.md                   the loop Claude follows
   config.json                defaults (home, git_remote, thresholds)
@@ -111,6 +121,5 @@ skills/active-learning/
 - **Learning packs**: curated `packs/*.json` per domain (e.g. Conquer Online formats, .NET networking); `import` already accepts a URL.
 - **Weekly digest** (scheduled task): re-verify stale learnings via their `check` commands, list promotion candidates.
 - **Upstream feedback**: when a fix works around a library bug, offer to open the issue upstream.
-- **Eval suite**: `claude plugin eval` scenarios proving the approval gate holds and recall fires.
 
 MIT

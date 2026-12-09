@@ -34,7 +34,7 @@ def _read_json(p):
 def config():
     cfg = dict(DEFAULTS)
     cfg.update(_read_json(os.path.join(SKILL_DIR, "config.json")))
-    home = os.environ.get("AL_HOME") or cfg["home"]
+    home = os.environ.get("AL_HOME") or os.environ.get("EVAL_AL_HOME") or cfg["home"]  # EVAL_*: plugin-eval runs
     cfg["home"] = os.path.abspath(os.path.expanduser(home))
     local = _read_json(os.path.join(cfg["home"], "config.json"))
     local.pop("home", None)
