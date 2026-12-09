@@ -1,0 +1,13 @@
+{
+  "description": "active-learning: recall stored learnings on each prompt; react to known errors and repeated failures",
+  "hooks": {
+    "UserPromptSubmit": [
+      { "hooks": [ { "type": "command", "timeout": 15,
+        "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/active-learning/scripts/hook_recall.py\" || python \"${CLAUDE_PLUGIN_ROOT}/skills/active-learning/scripts/hook_recall.py\"" } ] }
+    ],
+    "PostToolUseFailure": [
+      { "hooks": [ { "type": "command", "timeout": 10,
+        "command": "python3 \"${CLAUDE_PLUGIN_ROOT}/skills/active-learning/scripts/hook_failure.py\" || python \"${CLAUDE_PLUGIN_ROOT}/skills/active-learning/scripts/hook_failure.py\"" } ] }
+    ]
+  }
+}

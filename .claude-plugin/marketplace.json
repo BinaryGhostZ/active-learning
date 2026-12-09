@@ -1,7 +1,13 @@
 {
   "name": "binaryghostz",
-  "owner": { "name": "BinaryGhostZ" },
+  "owner": {
+    "name": "BinaryGhostZ"
+  },
   "plugins": [
-    { "name": "active-learning", "source": "./" }
-  ]
+    {
+      "name": "active-learning",
+      "source": "./"
+    }
+  ],
+  "description": "BinaryGhostZ's Claude plugins"
 }

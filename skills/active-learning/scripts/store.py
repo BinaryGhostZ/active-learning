@@ -1,0 +1,347 @@
+"""Active-learning store: one JSON file per learning, optional git sync. Stdlib only.
+
+Layout of the store (home):
+  entries/<id>.json   one learning each (git merges never collide across entries)
+  INDEX.md            human-readable list, regenerated on every write
+  config.json         per-machine overrides (written by `memory.py init`)
+  .state/             local-only: sync stamp, hook counters (git-ignored)
+
+Config precedence: env (AL_*) > <home>/config.json > <skill>/config.json > defaults.
+"""
+import json, os, re, subprocess, sys, tempfile, time
+from datetime import datetime, timezone
+
+SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DEFAULTS = {"home": "~/.claude/active-learning", "git_remote": "", "stale_days": 180,
+            "promote_uses": 5, "promote_evolutions": 2, "sync_interval_min": 10}
+CONTENT = ("title", "problem", "solution", "commands", "check", "limits", "tags", "source", "scope", "errors")
+STOP = {"the", "and", "for", "with", "from", "error", "errors", "exit", "code", "line", "file", "not", "was",
+        "are", "this", "that", "failed", "fail", "traceback", "most", "recent", "call", "last", "cannot", "could"}
+
+if hasattr(sys.stdout, "reconfigure"):
+    sys.stdout.reconfigure(encoding="utf-8")
+
+
+def _read_json(p):
+    try:
+        with open(p, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def config():
+    cfg = dict(DEFAULTS)
+    cfg.update(_read_json(os.path.join(SKILL_DIR, "config.json")))
+    home = os.environ.get("AL_HOME") or cfg["home"]
+    cfg["home"] = os.path.abspath(os.path.expanduser(home))
+    local = _read_json(os.path.join(cfg["home"], "config.json"))
+    local.pop("home", None)
+    cfg.update(local)
+    for k, env, cast in (("git_remote", "AL_GIT_REMOTE", str), ("stale_days", "AL_STALE_DAYS", int),
+                         ("promote_uses", "AL_PROMOTE_USES", int), ("promote_evolutions", "AL_PROMOTE_EVOLUTIONS", int),
+                         ("sync_interval_min", "AL_SYNC_INTERVAL_MIN", int)):
+        if os.environ.get(env):
+            cfg[k] = cast(os.environ[env])
+    r = cfg["git_remote"].strip()
+    if r and re.fullmatch(r"[\w.-]+/[\w.-]+", r):  # owner/repo shorthand
+        r = f"https://github.com/{r}.git"
+    cfg["git_remote"] = r
+    return cfg
+
+
+CFG = config()
+HOME = CFG["home"]
+ENTRIES = os.path.join(HOME, "entries")
+STATE = os.path.join(HOME, ".state")
+
+
+def now():
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def days_since(iso):
+    if not iso:
+        return 10 ** 6
+    try:
+        t = datetime.strptime(iso[:19], "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return 10 ** 6
+    return (datetime.now(timezone.utc) - t).days
+
+
+# ---- text helpers ---------------------------------------------------------
+
+def tokens(s):
+    return [t for t in re.findall(r"\w+", (s or "").lower()) if len(t) > 1]
+
+
+def slug(s):
+    return "-".join(tokens(s))[:48].strip("-") or "learning"
+
+
+def tok_hit(q, words):
+    if q in words:
+        return True
+    return len(q) >= 4 and any(len(w) >= 4 and (w.startswith(q) or q.startswith(w)) for w in words)
+
+
+def err_tokens(text):
+    t = (text or "").lower()
+    t = re.sub(r"(?:[a-z]:)?[\\/][^\s'\"]+", " ", t)          # paths
+    t = re.sub(r"0x[0-9a-f]+|\b[0-9a-f]{8,}\b", " ", t)       # addresses / hashes
+    return {w for w in re.findall(r"[^\W\d_]{3,}", t)} - STOP
+
+
+def err_match(stored, actual_tokens):
+    s = err_tokens(stored)
+    return len(s) >= 3 and len(s & actual_tokens) / len(s) >= 0.75
+
+
+SECRET_RES = [
+    re.compile(r"(gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"),
+    re.compile(r"(sk-(?:ant-)?[A-Za-z0-9_-]{20,})"),
+    re.compile(r"(AKIA[0-9A-Z]{16})"),
+    re.compile(r"(xox[abprs]-[A-Za-z0-9-]{10,})"),
+    re.compile(r"(AIza[0-9A-Za-z_-]{35})"),
+    re.compile(r"(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)"),
+    re.compile(r"(?i)((?:password|passwd|pwd|secret|token|api[_-]?key)\s*[=:]\s*)(['\"]?)[^\s'\"]{4,}\2"),
+]
+
+
+def redact(v):
+    """Return (value, n_redacted) with secrets replaced in strings/lists."""
+    if isinstance(v, list):
+        out, n = [], 0
+        for x in v:
+            x, k = redact(x); out.append(x); n += k
+        return out, n
+    if not isinstance(v, str):
+        return v, 0
+    n = 0
+    for rx in SECRET_RES:
+        if rx.groups >= 2:
+            v, k = rx.subn(lambda m: m.group(1) + "<redacted>", v)
+        else:
+            v, k = rx.subn("<redacted>", v)
+        n += k
+    return v, n
+
+
+# ---- persistence ----------------------------------------------------------
+
+def _write(path, text):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), suffix=".tmp")
+    with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def migrate():
+    legacy = os.path.join(HOME, "learnings.json")
+    if os.path.exists(legacy):
+        for e in _read_json(legacy).get("entries", []):
+            e.setdefault("scope", "global"); e.setdefault("errors", []); e.setdefault("check", "")
+            e.setdefault("updated", e.get("last_used") or now()); e.setdefault("verified_at", e.get("created"))
+            if not os.path.exists(os.path.join(ENTRIES, e["id"] + ".json")):
+                save(e, index=False)
+        os.replace(legacy, legacy + ".migrated")
+        reindex()
+
+
+def load_all():
+    migrate()
+    out = []
+    if os.path.isdir(ENTRIES):
+        for n in sorted(os.listdir(ENTRIES)):
+            if n.endswith(".json"):
+                e = _read_json(os.path.join(ENTRIES, n))
+                if e.get("id"):
+                    out.append(e)
+    return out
+
+
+def get(eid):
+    e = _read_json(os.path.join(ENTRIES, eid + ".json"))
+    if not e:
+        sys.exit(f"no entry: {eid}")
+    return e
+
+
+def save(e, index=True):
+    _write(os.path.join(ENTRIES, e["id"] + ".json"), json.dumps(e, ensure_ascii=False, indent=2) + "\n")
+    if index:
+        reindex()
+
+
+def reindex():
+    rows = ["# Learnings", "", "| id | title | scope | status | uses | tags |", "|---|---|---|---|---|---|"]
+    for e in load_all():
+        if e["status"] == "forgotten":
+            continue
+        rows.append(f"| `{e['id']}` | {e['title']} | {e.get('scope', 'global')} | {e['status']} | "
+                    f"{e['uses']} | {', '.join(e.get('tags', []))} |")
+    _write(os.path.join(HOME, "INDEX.md"), "\n".join(rows) + "\n")
+    gi = os.path.join(HOME, ".gitignore")
+    if not os.path.exists(gi):
+        _write(gi, ".state/\n*.tmp\nlearnings.json.migrated\n")
+
+
+def log(e, event, note=None):
+    e.setdefault("history", []).append({"at": now(), "event": event, "eid": os.urandom(3).hex(),
+                                        **({"note": note} if note else {})})
+
+
+def detect_scope(cwd=None):
+    try:
+        r = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd or os.getcwd(),
+                           capture_output=True, text=True, timeout=3)
+        if r.returncode == 0 and r.stdout.strip():
+            return os.path.basename(r.stdout.strip()).lower()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return None
+
+
+# ---- search ---------------------------------------------------------------
+
+def search(query, scope=None, limit=5, include_forgotten=False):
+    """Return [(score, distinct_hits, entry)] best first. scope=None -> all scopes."""
+    q = list(dict.fromkeys(tokens(query)))
+    qerr = err_tokens(query)
+    hits = []
+    for e in load_all():
+        if e["status"] == "forgotten" and not include_forgotten:
+            continue
+        if scope and e.get("scope", "global") not in ("global", scope):
+            continue
+        fields = ((tokens(e["title"]), 3), (tokens(" ".join(e.get("tags", []))), 3), (tokens(e["problem"]), 2),
+                  (tokens(" ".join(e.get("errors", []))), 2), (tokens(e.get("solution", "")), 1),
+                  (tokens(e.get("source", "")), 1))
+        score, distinct = 0, 0
+        for t in q:
+            w = sum(wt for words, wt in fields if tok_hit(t, words))
+            score += w; distinct += bool(w)
+        if any(err_match(x, qerr) for x in e.get("errors", [])):
+            score += 10; distinct += 2
+        if score:
+            hits.append((score, distinct, e))
+    hits.sort(key=lambda x: (-x[0], -x[2]["uses"]))
+    return hits[:limit]
+
+
+def flags(e):
+    f = []
+    if e["status"] == "failed":
+        f.append("FAILED: known dead end, do not repeat")
+    if e["status"] == "active" and days_since(e.get("verified_at")) > CFG["stale_days"]:
+        f.append(f"STALE: last verified {days_since(e.get('verified_at'))}d ago, re-check before use")
+    return f
+
+
+def promote_due(e):
+    if e["status"] != "active":
+        return False
+    base = e.get("declined_at_uses")
+    if base is not None:
+        return e["uses"] >= base + CFG["promote_uses"]
+    return e["uses"] >= CFG["promote_uses"] or e["evolutions"] >= CFG["promote_evolutions"]
+
+
+# ---- git sync -------------------------------------------------------------
+
+def _git(*args, timeout=30):
+    try:
+        r = subprocess.run(["git", "-C", HOME, *args], capture_output=True, text=True, timeout=timeout,
+                           encoding="utf-8", errors="replace")
+        return r.returncode, (r.stdout + r.stderr).strip()
+    except (OSError, subprocess.SubprocessError) as ex:
+        return 1, str(ex)
+
+
+def merge_entry(a, b):
+    """Merge two versions of the same learning; never loses history or counts."""
+    newer, older = (a, b) if a.get("updated", "") >= b.get("updated", "") else (b, a)
+    m = dict(older); m.update(newer)
+    seen, hist = set(), []
+    for h in sorted(a.get("history", []) + b.get("history", []), key=lambda h: h.get("at", "")):
+        k = h.get("eid") or (h.get("at"), h.get("event"), h.get("note"))
+        if k not in seen:
+            seen.add(k); hist.append(h)
+    m["history"] = hist
+    ev = [h.get("event") for h in hist]
+    # counts = max(either side, what the merged history proves) so concurrent uses on two devices add up
+    m["uses"] = max(a.get("uses", 0), b.get("uses", 0), ev.count("use") + ev.count("evolve") + ev.count("add"))
+    m["evolutions"] = max(a.get("evolutions", 0), b.get("evolutions", 0), ev.count("evolve"))
+    m["errors"] = list(dict.fromkeys(a.get("errors", []) + b.get("errors", [])))
+    for k in ("last_used", "verified_at", "updated"):
+        m[k] = max(a.get(k) or "", b.get(k) or "") or None
+    for st in ("forgotten", "promoted"):
+        src = a if a.get("status") == st else b if b.get("status") == st else None
+        if src:
+            m["status"] = st; m["skill_path"] = src.get("skill_path"); break
+    d = [x for x in (a.get("declined_at_uses"), b.get("declined_at_uses")) if x is not None]
+    m["declined_at_uses"] = max(d) if d else None
+    if m["status"] == "forgotten":
+        for k in CONTENT:
+            m[k] = [] if isinstance(m.get(k), list) else ""
+        m["history"] = [h for h in m["history"] if h.get("event") == "forget"]
+    return m
+
+
+def sync(force=False, quiet=False):
+    """Pull+merge+push when git_remote is set. Returns a status word."""
+    remote = CFG["git_remote"]
+    if not remote:
+        return "LOCAL"
+    os.makedirs(STATE, exist_ok=True)
+    stamp = os.path.join(STATE, "last_sync")
+    if not force and os.path.exists(stamp) and time.time() - os.path.getmtime(stamp) < CFG["sync_interval_min"] * 60:
+        return "FRESH"
+    os.makedirs(HOME, exist_ok=True)
+    if not os.path.isdir(os.path.join(HOME, ".git")):
+        _git("init", "-q")
+        _git("checkout", "-q", "-B", "main")
+        _git("remote", "add", "origin", remote)
+    else:
+        _git("remote", "set-url", "origin", remote)
+    reindex()
+    ident = ("-c", "user.name=active-learning", "-c", "user.email=active-learning@localhost")
+    _git("add", "-A")
+    _git(*ident, "commit", "-q", "-m", "learnings: local changes")
+    code, out = _git("fetch", "-q", "origin", "main", timeout=20)
+    remote_has_main = code == 0
+    if code != 0 and "couldn't find remote ref" not in out:
+        if not quiet:
+            print(f"SYNC OFFLINE (kept locally): {out.splitlines()[-1] if out else 'fetch failed'}")
+        return "OFFLINE"
+    if remote_has_main:
+        _, names = _git("ls-tree", "--name-only", "origin/main", "entries/")
+        for path in filter(None, names.splitlines()):
+            if not path.endswith(".json"):
+                continue
+            c, txt = _git("show", f"origin/main:{path}")
+            try:
+                theirs = json.loads(txt) if c == 0 else None
+            except ValueError:
+                theirs = None
+            if not theirs:
+                continue
+            mine = _read_json(os.path.join(HOME, path))
+            merged = merge_entry(mine, theirs) if mine else theirs
+            if merged != mine:
+                save(merged, index=False)
+        reindex()
+        _git("add", "-A")
+        _git(*ident, "commit", "-q", "-m", "learnings: merge remote")
+        _git(*ident, "merge", "-q", "-s", "ours", "--allow-unrelated-histories", "-m", "learnings: sync", "origin/main")
+    code, out = _git("push", "-q", "origin", "HEAD:main", timeout=30)
+    open(stamp, "w").close()
+    if code != 0:
+        if not quiet:
+            print(f"SYNC PUSH FAILED (kept locally, retried next sync): {out.splitlines()[-1] if out else ''}")
+        return "PUSH_FAILED"
+    if not quiet:
+        print("SYNCED")
+    return "SYNCED"
