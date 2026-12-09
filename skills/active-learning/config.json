@@ -4,5 +4,8 @@
   "stale_days": 180,
   "promote_uses": 5,
   "promote_evolutions": 2,
-  "sync_interval_min": 10
+  "sync_interval_min": 10,
+  "embed_url": "",
+  "embed_model": "",
+  "embed_min": 0.55
 }
