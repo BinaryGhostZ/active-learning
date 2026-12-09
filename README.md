@@ -39,7 +39,7 @@
 
 **أي agent بيقرا SKILL.md** (Codex, Cursor, Gemini CLI...): انسخ `skills/active-learning`.
 
-المتطلبات: Python 3.9+ و git. `gh` و `GITHUB_TOKEN` و Context7 اختياريين.
+المتطلبات: Python 3.10+ و git. `gh` و `GITHUB_TOKEN` و Context7 اختياريين.
 
 ### الذاكرة والـ backup (مرة واحدة على كل جهاز)
 ```
@@ -96,7 +96,7 @@ python -m unittest discover -s tests -v                              # scripts, 
 AL_NET_TESTS=1 python -m unittest tests.test_active_learning.Research  # live GitHub/NuGet/npm/crates/PyPI
 claude plugin eval . --allow-tools Bash WebSearch WebFetch --scaffold  # Claude's behaviour, with vs without the plugin
 ```
-CI runs the unit tests on Windows, macOS and Linux (Python 3.9 and 3.13). The eval cases are described in [evals/README.md](evals/README.md).
+CI runs the unit tests on Windows, macOS and Linux (Python 3.10 and 3.13). The eval cases are described in [evals/README.md](evals/README.md).
 
 ## Layout
 ```

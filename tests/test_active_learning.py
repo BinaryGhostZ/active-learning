@@ -11,6 +11,18 @@ SCRIPTS = os.path.join(ROOT, "skills", "active-learning", "scripts")
 NET = os.environ.get("AL_NET_TESTS") == "1"
 
 
+def find_bash():
+    """Git Bash on Windows (what Claude Code uses), never the WSL stub in System32."""
+    if os.name == "nt":
+        for p in (os.path.join(os.environ.get("ProgramFiles", r"C:\Program Files"), "Git", "bin", "bash.exe"),
+                  os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"), "Git", "bin", "bash.exe")):
+            if os.path.exists(p):
+                return p
+        w = shutil.which("bash")
+        return w if w and "system32" not in w.lower() else None
+    return shutil.which("bash")
+
+
 def rd(p):
     with open(p, encoding="utf-8") as f:
         return f.read()
@@ -260,7 +272,7 @@ class Hooks(Base):
         wr(tr, '{"content":"python3 memory.py use x"}\n', "a")
         self.assertIsNone(self.hook("hook_stop.py", stop))  # saved after last failure
 
-    @unittest.skipUnless(shutil.which("bash"), "bash not available")
+    @unittest.skipUnless(find_bash(), "bash not available")
     def test_hooks_json_commands_run(self):
         """Run the exact commands from hooks/hooks.json through bash (as Claude Code does), python3->python fallback included."""
         self.add_wdf()
@@ -273,9 +285,9 @@ class Hooks(Base):
         env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
         for event in ("UserPromptSubmit", "PostToolUseFailure", "Stop"):
             cmd = hooks[event][0]["hooks"][0]["command"]
-            r = subprocess.run(["bash", "-c", cmd], input=payload, env=env, capture_output=True, text=True,
+            r = subprocess.run([find_bash(), "-c", cmd], input=payload, env=env, capture_output=True, text=True,
                                encoding="utf-8", timeout=60)
-            self.assertEqual(r.returncode, 0, f"{event}: {r.stderr}")
+            self.assertEqual(r.returncode, 0, f"{event}: rc={r.returncode}\nstdout={r.stdout!r}\nstderr={r.stderr!r}")
             if event == "UserPromptSubmit":
                 self.assertIn("cqunpack", r.stdout)
 
