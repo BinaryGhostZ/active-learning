@@ -1,244 +1,307 @@
 #!/usr/bin/env python3
-"""Active-learning memory store. Stdlib only, cross-platform.
-
-Store: $AL_HOME/learnings.json  (default ~/.claude/active-learning)
-Thresholds: AL_PROMOTE_USES (default 5), AL_PROMOTE_EVOLUTIONS (default 2)
-"""
-import argparse, json, os, re, sys, tempfile, time
-
-HOME = os.path.expanduser(os.environ.get("AL_HOME", "~/.claude/active-learning"))
-DB = os.path.join(HOME, "learnings.json")
-P_USES = int(os.environ.get("AL_PROMOTE_USES", "5"))
-P_EVO = int(os.environ.get("AL_PROMOTE_EVOLUTIONS", "2"))
-
-if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8")
+"""Active-learning memory CLI. Run with --help. Store location and sync: see store.py."""
+import argparse, json, os, sys
+import store as S
+from store import CFG, now
 
 
-def now():
-    return time.strftime("%Y-%m-%dT%H:%M:%S")
-
-
-def load():
-    if not os.path.exists(DB):
-        return {"version": 1, "entries": []}
-    with open(DB, encoding="utf-8") as f:
-        return json.load(f)
-
-
-def save(db):
-    os.makedirs(HOME, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=HOME, suffix=".tmp")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        json.dump(db, f, ensure_ascii=False, indent=2)
-    os.replace(tmp, DB)
-
-
-def tokens(s):
-    return [t for t in re.findall(r"\w+", (s or "").lower()) if len(t) > 1]
-
-
-def slug(s):
-    s = "-".join(tokens(s))[:48].strip("-")
-    return s or "learning"
-
-
-def get(db, eid):
-    for e in db["entries"]:
-        if e["id"] == eid:
-            return e
-    sys.exit(f"no entry: {eid}")
-
-
-def log(e, event, note=None):
-    e.setdefault("history", []).append({"at": now(), "event": event, **({"note": note} if note else {})})
-
-
-def promote_due(e):
-    if e["status"] != "active":
-        return False
-    base = e.get("declined_at_uses")
-    if base is not None:  # user said no before: ask again after P_USES more uses
-        return e["uses"] >= base + P_USES
-    return e["uses"] >= P_USES or e["evolutions"] >= P_EVO
+def write(e, event, note=None):
+    for k in S.CONTENT:
+        if k in e:
+            e[k], n = S.redact(e[k])
+            if n:
+                print(f"REDACTED {n} secret(s) in {k}")
+    e["updated"] = now()
+    note = S.redact(note)[0] if note else note
+    S.log(e, event, note)
+    S.save(e)
+    S.sync(force=True)
 
 
 def hint(e):
-    if promote_due(e):
+    if S.promote_due(e):
         print(f"PROMOTE {e['id']}: uses={e['uses']} evolutions={e['evolutions']} "
-              f"-> offer the user to turn this into a standalone skill")
+              f"-> ask the user whether to turn it into a standalone skill")
+
+
+def resolve_scope(v):
+    if v in (None, "auto"):
+        return S.detect_scope()
+    return None if v == "all" else v.lower()
 
 
 def brief(e, score=None):
-    s = f"[{e['id']}] ({e['status']}, uses={e['uses']}, evo={e['evolutions']})"
+    s = f"[{e['id']}] {e['status']} uses={e['uses']} evo={e['evolutions']} scope={e.get('scope', 'global')}"
     if score is not None:
         s += f" score={score}"
-    return f"{s}\n  {e['title']}\n  problem: {e['problem']}\n  source: {e.get('source') or '-'}"
+    out = [s, f"  {e['title']}", f"  problem: {e['problem']}"]
+    out += [f"  !! {f}" for f in S.flags(e)]
+    return "\n".join(out)
 
 
 def full(e):
     out = [brief(e), f"  tags: {', '.join(e.get('tags', [])) or '-'}",
-           f"  solution:\n    " + (e.get("solution") or "-").replace("\n", "\n    ")]
+           "  solution:\n    " + (e.get("solution") or "-").replace("\n", "\n    ")]
     if e.get("commands"):
         out.append("  commands:\n" + "\n".join(f"    $ {c}" for c in e["commands"]))
-    if e.get("limits"):
-        out.append(f"  limits: {e['limits']}")
-    if e.get("skill_path"):
-        out.append(f"  skill: {e['skill_path']}")
-    out.append(f"  last_used: {e.get('last_used')}")
+    for k in ("check", "limits", "source", "skill_path"):
+        if e.get(k):
+            out.append(f"  {k}: {e[k]}")
+    if e.get("errors"):
+        out.append("  errors it fixes:\n" + "\n".join(f"    - {x[:160]}" for x in e["errors"]))
+    out.append(f"  verified: {e.get('verified_at')}  last used: {e.get('last_used')}")
     return "\n".join(out)
 
 
 # ---- commands -------------------------------------------------------------
 
+def c_init(a):
+    os.makedirs(S.HOME, exist_ok=True)
+    p = os.path.join(S.HOME, "config.json")
+    cfg = S._read_json(p)
+    if a.remote is not None:
+        cfg["git_remote"] = a.remote
+    S._write(p, json.dumps(cfg, indent=2) + "\n")
+    S.CFG.update(S.config())
+    S.reindex()
+    print(f"HOME {S.HOME}\nREMOTE {S.CFG['git_remote'] or '(none: local only)'}")
+    S.sync(force=True)
+
+
+def c_sync(a):
+    S.sync(force=True)
+
+
 def c_search(a):
-    db, q = load(), tokens(a.query)
-    hits = []
-    for e in db["entries"]:
-        fields = ((e["title"], 3), (" ".join(e.get("tags", [])), 3), (e["problem"], 2),
-                  (e.get("solution", ""), 1), (e.get("source", ""), 1))
-        score = sum(w for t in q for text, w in fields if t in tokens(text))
-        if score:
-            hits.append((score, e))
-    hits.sort(key=lambda x: (-x[0], -x[1]["uses"]))
+    S.sync(quiet=True)
+    hits = S.search(a.query, resolve_scope(a.scope), a.limit)
     if not hits:
-        print("NO MATCH")
-        return
-    for s, e in hits[: a.limit]:
-        print(brief(e, s))
-        if e["status"] == "failed":
-            print("  !! known FAILED approach - do not repeat it")
+        n = len([e for e in S.load_all() if e["status"] != "forgotten"])
+        print(f"NO MATCH ({n} learnings stored" + ("; run `index` and match by meaning)" if n else ")"))
+    for score, _, e in hits:
+        print(brief(e, score))
 
 
-def c_add(a):
-    db = load()
-    eid, n = slug(a.id or a.title), 2
-    base = eid
-    while any(e["id"] == eid for e in db["entries"]):
-        eid, n = f"{base}-{n}", n + 1
-    e = {"id": eid, "title": a.title, "problem": a.problem, "solution": a.solution or "",
-         "commands": a.cmd or [], "source": a.source or "", "tags": a.tags.split(",") if a.tags else [],
-         "limits": a.limits or "", "status": a.status, "uses": 1 if a.status == "active" else 0,
-         "evolutions": 0, "created": now(), "last_used": now(), "skill_path": None}
-    e["tags"] = [t.strip() for t in e["tags"] if t.strip()]
-    log(e, "add", a.note)
-    db["entries"].append(e)
-    save(db)
-    print(f"ADDED {eid}")
-
-
-def c_use(a):
-    db = load(); e = get(db, a.id)
-    e["uses"] += 1; e["last_used"] = now(); log(e, "use", a.note)
-    save(db); print(f"USED {e['id']} uses={e['uses']}"); hint(e)
-
-
-def c_evolve(a):
-    db = load(); e = get(db, a.id)
-    old = e.get("solution", "")
-    if a.solution: e["solution"] = a.solution
-    if a.cmd: e["commands"] = a.cmd
-    if a.limits: e["limits"] = a.limits
-    e["evolutions"] += 1; e["uses"] += 1; e["last_used"] = now()
-    if e["status"] == "failed": e["status"] = "active"
-    log(e, "evolve", a.note or f"previous solution: {old[:200]}")
-    save(db); print(f"EVOLVED {e['id']} evolutions={e['evolutions']}"); hint(e)
-
-
-def c_fail(a):
-    db = load(); e = get(db, a.id)
-    e["status"] = "failed"; log(e, "fail", a.note)
-    save(db); print(f"FAILED {e['id']}")
+def c_index(a):
+    S.sync(quiet=True)
+    sc = resolve_scope(a.scope)
+    for e in S.load_all():
+        if e["status"] == "forgotten" or (sc and e.get("scope", "global") not in ("global", sc)):
+            continue
+        print(f"{e['id']} | {e['title']} | {','.join(e.get('tags', []))} | {e.get('scope', 'global')} | {e['status']}")
 
 
 def c_show(a):
-    print(full(get(load(), a.id)))
+    print(full(S.get(a.id)))
+
+
+def c_add(a):
+    eid = base = S.slug(a.id or a.title)
+    n = 2
+    while os.path.exists(os.path.join(S.ENTRIES, eid + ".json")):
+        eid, n = f"{base}-{n}", n + 1
+    scope = (S.detect_scope() or "global") if a.scope == "project" else a.scope.lower()
+    t = now()
+    e = {"id": eid, "title": a.title, "problem": a.problem, "solution": a.solution or "", "commands": a.cmd or [],
+         "check": a.check or "", "errors": a.error or [], "source": a.source or "",
+         "tags": [x.strip() for x in (a.tags or "").split(",") if x.strip()], "limits": a.limits or "",
+         "scope": scope, "status": a.status, "uses": 1 if a.status == "active" else 0, "evolutions": 0,
+         "created": t, "updated": t, "last_used": t, "verified_at": t if a.status == "active" else None,
+         "skill_path": None, "declined_at_uses": None}
+    write(e, "add", a.note)
+    print(f"ADDED {eid} (scope={scope})")
+
+
+def c_use(a):
+    e = S.get(a.id)
+    e["uses"] += 1; e["last_used"] = now()
+    write(e, "use", a.note)
+    print(f"USED {e['id']} uses={e['uses']}"); hint(e)
+
+
+def c_evolve(a):
+    e = S.get(a.id)
+    for k in ("solution", "check", "limits", "source"):
+        if getattr(a, k):
+            e[k] = getattr(a, k)
+    if a.cmd: e["commands"] = a.cmd
+    if a.error: e["errors"] = list(dict.fromkeys(e.get("errors", []) + a.error))
+    if a.tags: e["tags"] = list(dict.fromkeys(e.get("tags", []) + [x.strip() for x in a.tags.split(",") if x.strip()]))
+    e["evolutions"] += 1; e["uses"] += 1; e["last_used"] = e["verified_at"] = now()
+    if e["status"] == "failed": e["status"] = "active"
+    write(e, "evolve", a.note)
+    print(f"EVOLVED {e['id']} evolutions={e['evolutions']}"); hint(e)
+
+
+def c_fail(a):
+    e = S.get(a.id)
+    e["status"] = "failed"
+    if a.error: e["errors"] = list(dict.fromkeys(e.get("errors", []) + a.error))
+    write(e, "fail", a.note)
+    print(f"FAILED {e['id']}")
+
+
+def c_verify(a):
+    e = S.get(a.id)
+    if a.broken:
+        e["status"] = "failed"
+    else:
+        e["verified_at"] = now()
+        if e["status"] == "failed": e["status"] = "active"
+    write(e, "verify-broken" if a.broken else "verify", a.note)
+    print(f"VERIFIED {e['id']} -> {e['status']}")
+
+
+def c_forget(a):
+    e = S.get(a.id)
+    e["status"] = "forgotten"
+    for k in S.CONTENT:
+        e[k] = [] if isinstance(e.get(k), list) else ""
+    e["history"] = []
+    write(e, "forget")
+    print(f"FORGOTTEN {e['id']} (content erased; tombstone kept so sync doesn't bring it back)")
 
 
 def c_list(a):
-    es = load()["entries"]
-    if a.status: es = [e for e in es if e["status"] == a.status]
+    S.sync(quiet=True)
+    sc = resolve_scope(a.scope) if a.scope else None
+    es = [e for e in S.load_all() if e["status"] != "forgotten"
+          and (not a.status or e["status"] == a.status) and (not sc or e.get("scope") in ("global", sc))]
     for e in sorted(es, key=lambda e: e.get("last_used") or "", reverse=True):
-        print(f"{e['id']:<40} {e['status']:<9} uses={e['uses']:<3} evo={e['evolutions']}  {e['title']}")
+        print(f"{e['id']:<40} {e['status']:<9} uses={e['uses']:<3} evo={e['evolutions']} "
+              f"{e.get('scope', 'global'):<12} {e['title']}")
     if not es: print("EMPTY")
 
 
 def c_due(a):
-    due = [e for e in load()["entries"] if promote_due(e)]
+    due = [e for e in S.load_all() if S.promote_due(e)]
     for e in due: hint(e)
     if not due: print("NONE")
 
 
+def c_stats(a):
+    es = [e for e in S.load_all() if e["status"] != "forgotten"]
+    by = {}
+    for e in es: by[e["status"]] = by.get(e["status"], 0) + 1
+    stale = sum(1 for e in es if any(f.startswith("STALE") for f in S.flags(e)))
+    print(f"home: {S.HOME}\nremote: {CFG['git_remote'] or '(none)'}\ntotal: {len(es)}  "
+          + "  ".join(f"{k}={v}" for k, v in sorted(by.items())) + f"  stale={stale}  "
+          f"promote_due={sum(map(S.promote_due, es))}")
+    for e in sorted(es, key=lambda e: -e["uses"])[:5]:
+        print(f"  top: {e['id']} uses={e['uses']}")
+
+
 def c_promote(a):
-    db = load(); e = get(db, a.id)
-    e["status"] = "promoted"; e["skill_path"] = a.skill_path; log(e, "promote", a.skill_path)
-    save(db); print(f"PROMOTED {e['id']} -> {a.skill_path}")
+    e = S.get(a.id)
+    e["status"] = "promoted"; e["skill_path"] = a.skill_path
+    write(e, "promote", a.skill_path)
+    print(f"PROMOTED {e['id']} -> {a.skill_path}")
 
 
 def c_decline(a):
-    db = load(); e = get(db, a.id)
-    e["declined_at_uses"] = e["uses"]; log(e, "decline-promote")
-    save(db); print(f"DECLINED {e['id']} (will ask again at uses={e['uses'] + P_USES})")
+    e = S.get(a.id)
+    e["declined_at_uses"] = e["uses"]
+    write(e, "decline-promote")
+    print(f"DECLINED {e['id']} (asks again at uses={e['uses'] + CFG['promote_uses']})")
 
 
 def c_scaffold(a):
-    e = get(load(), a.id)
-    name = slug(a.name or e["id"])
-    cmds = "\n".join(f"{c}" for c in e.get("commands", []))
-    md = f"""---
-name: {name}
-description: Use when {e['problem'].rstrip('.')}. {e['title'].rstrip('.')}.
----
+    e = S.get(a.id)
+    name = S.slug(a.name or e["id"])
+    trig = ", ".join(e.get("tags", []))
+    errs = "; ".join(x.splitlines()[0][:80] for x in e.get("errors", []))
+    desc = f"Use when {e['problem'].rstrip('.')}." + (f" Triggers: {trig}." if trig else "") + \
+           (f" Also on errors like: {errs}." if errs else "")
+    parts = [f"---\nname: {name}\ndescription: {desc}\n---\n", f"# {e['title']}\n",
+             f"## When to use\n{e['problem']}\n", f"## Steps\n{e.get('solution') or '-'}\n"]
+    if e.get("commands"):
+        parts.append("## Commands\n```\n" + "\n".join(e["commands"]) + "\n```\n")
+    if e.get("check"):
+        parts.append(f"## Verify\nRun this and confirm it succeeds before reporting done:\n```\n{e['check']}\n```\n")
+    if e.get("limits"):
+        parts.append(f"## Limits\n{e['limits']}\n")
+    if e.get("source"):
+        parts.append(f"## Source\n{e['source']}\n")
+    md = "\n".join(parts)
+    if not a.out:
+        print(md); return
+    d = os.path.join(os.path.expanduser(a.out), name)
+    p = os.path.join(d, "SKILL.md")
+    if os.path.exists(p) and not a.force:
+        sys.exit(f"exists: {p} (use --force)")
+    S._write(p, md)
+    print(f"WROTE {p}")
 
-# {e['title']}
 
-## When to use
-{e['problem']}
-
-## Approach
-{e.get('solution') or '-'}
-""" + (f"\n## Commands\n```\n{cmds}\n```\n" if cmds else "") + (
-        f"\n## Limits\n{e['limits']}\n" if e.get("limits") else "") + (
-        f"\n## Source\n{e['source']}\n" if e.get("source") else "")
+def c_export(a):
+    keep = ("id",) + S.CONTENT
+    es = [{k: e.get(k) for k in keep} for e in S.load_all() if e["status"] in ("active", "promoted")
+          and (not a.tag or a.tag in e.get("tags", [])) and (not a.scope or e.get("scope") == a.scope)]
+    text = json.dumps({"active_learning_pack": 1, "exported": now(), "entries": es}, ensure_ascii=False, indent=2)
     if a.out:
-        d = os.path.join(os.path.expanduser(a.out), name)
-        os.makedirs(d, exist_ok=True)
-        p = os.path.join(d, "SKILL.md")
-        if os.path.exists(p) and not a.force:
-            sys.exit(f"exists: {p} (use --force)")
-        with open(p, "w", encoding="utf-8") as f:
-            f.write(md)
-        print(f"WROTE {p}")
+        S._write(os.path.abspath(a.out), text + "\n"); print(f"EXPORTED {len(es)} -> {a.out}")
     else:
-        print(md)
+        print(text)
+
+
+def c_import(a):
+    pack = S._read_json(a.file)
+    n = 0
+    for x in pack.get("entries", []):
+        p = os.path.join(S.ENTRIES, x["id"] + ".json")
+        if os.path.exists(p) and not a.force:
+            continue
+        t = now()
+        e = {**{k: x.get(k) or ([] if k in ("commands", "tags", "errors") else "") for k in S.CONTENT},
+             "id": x["id"], "scope": x.get("scope") or "global", "status": "active", "uses": 0, "evolutions": 0,
+             "created": t, "updated": t, "last_used": None, "verified_at": None, "skill_path": None,
+             "declined_at_uses": None, "history": []}
+        S.log(e, "import", os.path.basename(a.file))
+        S.save(e, index=False); n += 1
+    S.reindex(); S.sync(force=True)
+    print(f"IMPORTED {n} (unverified until first successful use)")
 
 
 def main():
-    p = argparse.ArgumentParser(prog="memory.py", description=f"store: {DB}")
+    p = argparse.ArgumentParser(prog="memory.py", description=f"store: {S.HOME}")
     s = p.add_subparsers(dest="cmd", required=True)
 
-    x = s.add_parser("search"); x.add_argument("query"); x.add_argument("--limit", type=int, default=5); x.set_defaults(f=c_search)
+    def sub(name, f, *args):
+        x = s.add_parser(name); x.set_defaults(f=f)
+        for a in args:
+            x.add_argument(a)
+        return x
 
-    x = s.add_parser("add")
-    x.add_argument("--title", required=True); x.add_argument("--problem", required=True)
-    x.add_argument("--solution"); x.add_argument("--cmd", action="append", help="repeatable")
-    x.add_argument("--source"); x.add_argument("--tags", help="comma separated"); x.add_argument("--limits")
-    x.add_argument("--status", choices=["active", "failed"], default="active")
-    x.add_argument("--id"); x.add_argument("--note"); x.set_defaults(f=c_add)
+    x = sub("init", c_init); x.add_argument("--remote", help="owner/repo or git URL; '' for local only")
+    sub("sync", c_sync)
+    x = sub("search", c_search, "query"); x.add_argument("--scope", default="auto"); x.add_argument("--limit", type=int, default=5)
+    x = sub("index", c_index); x.add_argument("--scope", default="auto")
+    sub("show", c_show, "id")
 
-    x = s.add_parser("use"); x.add_argument("id"); x.add_argument("--note"); x.set_defaults(f=c_use)
+    for name, f in (("add", c_add), ("evolve", c_evolve)):
+        x = sub(name, f)
+        if name == "add":
+            x.add_argument("--title", required=True); x.add_argument("--problem", required=True)
+            x.add_argument("--scope", default="global", help="global | project | <name>")
+            x.add_argument("--status", choices=["active", "failed"], default="active"); x.add_argument("--id")
+        else:
+            x.add_argument("id")
+        x.add_argument("--solution"); x.add_argument("--cmd", action="append")
+        x.add_argument("--check", help="command that proves it works")
+        x.add_argument("--error", action="append", help="error text this fixes / caused")
+        x.add_argument("--source"); x.add_argument("--tags"); x.add_argument("--limits"); x.add_argument("--note")
 
-    x = s.add_parser("evolve"); x.add_argument("id"); x.add_argument("--solution")
-    x.add_argument("--cmd", action="append"); x.add_argument("--limits"); x.add_argument("--note"); x.set_defaults(f=c_evolve)
-
-    x = s.add_parser("fail"); x.add_argument("id"); x.add_argument("--note", required=True); x.set_defaults(f=c_fail)
-    x = s.add_parser("show"); x.add_argument("id"); x.set_defaults(f=c_show)
-    x = s.add_parser("list"); x.add_argument("--status"); x.set_defaults(f=c_list)
-    x = s.add_parser("due"); x.set_defaults(f=c_due)
-    x = s.add_parser("promote"); x.add_argument("id"); x.add_argument("--skill-path", required=True); x.set_defaults(f=c_promote)
-    x = s.add_parser("decline"); x.add_argument("id"); x.set_defaults(f=c_decline)
-    x = s.add_parser("scaffold"); x.add_argument("id"); x.add_argument("--name"); x.add_argument("--out")
-    x.add_argument("--force", action="store_true"); x.set_defaults(f=c_scaffold)
+    x = sub("use", c_use, "id"); x.add_argument("--note")
+    x = sub("fail", c_fail, "id"); x.add_argument("--note", required=True); x.add_argument("--error", action="append")
+    x = sub("verify", c_verify, "id"); x.add_argument("--broken", action="store_true"); x.add_argument("--note")
+    sub("forget", c_forget, "id")
+    x = sub("list", c_list); x.add_argument("--status"); x.add_argument("--scope")
+    sub("due", c_due); sub("stats", c_stats)
+    x = sub("promote", c_promote, "id"); x.add_argument("--skill-path", required=True)
+    sub("decline", c_decline, "id")
+    x = sub("scaffold", c_scaffold, "id"); x.add_argument("--name"); x.add_argument("--out"); x.add_argument("--force", action="store_true")
+    x = sub("export", c_export); x.add_argument("--tag"); x.add_argument("--scope"); x.add_argument("--out")
+    x = sub("import", c_import, "file"); x.add_argument("--force", action="store_true")
 
     a = p.parse_args(); a.f(a)
 
