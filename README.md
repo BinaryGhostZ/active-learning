@@ -20,6 +20,10 @@
 | **يعرف إن الحل قدم** | حل ما اتأكدش منه من 180 يوم بيتعلّم `STALE` ويتراجع قبل الاستخدام |
 | **يتعلّم من تصحيحك** | لما تقوله "لأ، استخدم كذا" بيتحفظ كـ learning |
 | **بيحمي أسرارك** | التوكنات والباسوردات بتتشال تلقائياً قبل الحفظ |
+| **يفتكر يحفظ** | لو الـ session اتعبت ونجحت ومحدش حفظ، Stop hook بيفكّره قبل ما يقفل (مرة واحدة) |
+| **بحث بالمعنى** | اختياري: embeddings من LM Studio أو Ollama على جهازك، تسأل بالعربي يلاقي الحل اللي اتسجّل بالإنجليزي |
+| **ذاكرة واحدة لكل الأدوات** | MCP server: Claude Desktop و Claude Code و Cursor و Codex بيشتغلوا على نفس الذاكرة |
+| **حذر من حلول الغير** | أي حاجة جاية من import متعلّمة `UNVERIFIED` لحد ما تشتغل فعلاً |
 | **يتحوّل لمهارة** | 5 استخدامات أو تطويرين → يقترح مهارة مستقلة، ويختبرها قبل ما يسلّمها |
 
 ## التثبيت
@@ -44,6 +48,38 @@ python3 skills/active-learning/scripts/memory.py init --remote you/claude-learni
 ```
 كده كل حاجة بتتحفظ في `~/.claude/active-learning` وبتتعمل push على الريبو. من غير نت بتتحفظ محلي وتطلع أول ما النت يرجع. جهازين عدّلوا نفس الحاجة؟ بيتدمجوا من غير conflict والعدّادات بتتجمع.
 
+### MCP server (ذاكرة على جهازك لكل الأدوات)
+ده الحل لتطبيق Claude Desktop: الذاكرة بتتحفظ على جهازك مباشرة، مش في sandbox بيتمسح.
+
+**Claude Desktop** — `%APPDATA%\Claude\claude_desktop_config.json` (Windows) أو `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS):
+```json
+{
+  "mcpServers": {
+    "active-learning": {
+      "command": "python",
+      "args": ["C:\\path\\to\\active-learning\\skills\\active-learning\\scripts\\mcp_server.py"]
+    }
+  }
+}
+```
+**Cursor** — نفس الشكل في `~/.cursor/mcp.json`.
+**Codex** — `~/.codex/config.toml`:
+```toml
+[mcp_servers.active-learning]
+command = "python"
+args = ["/path/to/active-learning/skills/active-learning/scripts/mcp_server.py"]
+```
+**Claude Code** — مش محتاجه لو مسطّب الـ plugin، ولو عايزه: `claude mcp add -s user active-learning -- python3 /path/to/mcp_server.py`
+
+كلهم بيقروا من `~/.claude/active-learning` وبيعملوا sync لنفس الريبو.
+
+### بحث بالمعنى (اختياري)
+شغّل موديل embeddings في LM Studio أو Ollama (مثلاً `bge-m3`، بيفهم عربي وإنجليزي)، وحط في `~/.claude/active-learning/config.json`:
+```json
+{ "embed_url": "http://localhost:1234/v1/embeddings", "embed_model": "text-embedding-bge-m3" }
+```
+لو السيرفر مقفول، البحث بيرجع للكلمات عادي.
+
 ### Context7 (مستحسن)
 ```
 npx ctx7 setup --claude
@@ -51,13 +87,13 @@ npx ctx7 setup --claude
 
 ## English
 
-A Claude skill + Claude Code plugin that turns "I'm stuck" into a learning loop that persists:
-**recall** (auto-injected on every prompt, known errors matched on every tool failure) → **research** (Context7, GitHub repos/code/health, NuGet/npm/crates/PyPI) → **propose** with reasons, rejected alternatives, risks, isolated trial and exact commands → run **only after approval** → **persist** (local folder + your own git repo, conflict-free multi-device sync, secret redaction, project scoping, staleness checks) → **promote** to a verified standalone skill after 5 uses or 2 evolutions.
+A Claude skill + Claude Code plugin + MCP server that turns "I'm stuck" into a learning loop that persists:
+**recall** (auto-injected on every prompt, known errors matched on every tool failure) → **research** (Context7, GitHub repos/code/health, NuGet/npm/crates/PyPI) → **propose** with reasons, rejected alternatives, risks, isolated trial and exact commands → run **only after approval** → **persist** (local folder + your own git repo, conflict-free multi-device sync, secret redaction, project scoping, staleness checks) → **promote** to a verified standalone skill after 5 uses or 2 evolutions. A Stop hook asks Claude to save what it learned after a struggle; optional local embeddings (LM Studio/Ollama) give meaning-based, cross-language recall; the MCP server shares one store with Claude Desktop, Cursor, Codex and any MCP client.
 
 ## Layout
 ```
 .claude-plugin/              plugin + marketplace manifests
-hooks/hooks.json             UserPromptSubmit (recall) + PostToolUseFailure (known errors, stuck detector)
+hooks/hooks.json             UserPromptSubmit (recall), PostToolUseFailure (known errors, stuck detector), Stop (save nudge)
 commands/                    /learn, /learnings
 skills/active-learning/
   SKILL.md                   the loop Claude follows
@@ -67,14 +103,14 @@ skills/active-learning/
   scripts/research.py        repos code repo readme nuget npm crates pypi
   scripts/hook_recall.py     prompt → matching learnings
   scripts/hook_failure.py    error → known fix / dead end / stuck nudge
+  scripts/hook_stop.py       struggled + nothing saved → ask to persist once
+  scripts/mcp_server.py      stdio MCP server: learning_* tools + research
 ```
 
 ## Roadmap
-- **MCP server** for the store, so Claude, Cursor, Codex and any MCP client share one memory.
-- **Stop hook**: if a session struggled then succeeded and nothing was saved, ask Claude to persist it before ending.
-- **Learning packs**: curated `packs/*.json` per domain (e.g. Conquer Online formats, .NET networking) via `export`/`import`.
-- **Weekly digest** (scheduled task): re-verify stale learnings, list promotion candidates.
-- **Optional local embeddings** (LM Studio / Ollama) for meaning-based recall in any language.
+- **Learning packs**: curated `packs/*.json` per domain (e.g. Conquer Online formats, .NET networking); `import` already accepts a URL.
+- **Weekly digest** (scheduled task): re-verify stale learnings via their `check` commands, list promotion candidates.
 - **Upstream feedback**: when a fix works around a library bug, offer to open the issue upstream.
+- **Eval suite**: `claude plugin eval` scenarios proving the approval gate holds and recall fires.
 
 MIT

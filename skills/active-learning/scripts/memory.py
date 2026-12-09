@@ -114,7 +114,7 @@ def c_add(a):
 
 def c_use(a):
     e = S.get(a.id)
-    e["uses"] += 1; e["last_used"] = now()
+    e["uses"] += 1; e["last_used"] = e["verified_at"] = now()  # a successful reuse is a verification
     write(e, "use", a.note)
     print(f"USED {e['id']} uses={e['uses']}"); hint(e)
 
@@ -245,7 +245,12 @@ def c_export(a):
 
 
 def c_import(a):
-    pack = S._read_json(a.file)
+    if a.file.startswith(("http://", "https://")):
+        import urllib.request
+        with urllib.request.urlopen(a.file, timeout=20) as r:
+            pack = json.loads(r.read().decode("utf-8"))
+    else:
+        pack = S._read_json(a.file)
     n = 0
     for x in pack.get("entries", []):
         p = os.path.join(S.ENTRIES, x["id"] + ".json")
