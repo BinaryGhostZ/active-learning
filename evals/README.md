@@ -15,5 +15,6 @@ claude plugin eval . --allow-tools Bash WebSearch WebFetch --scaffold
 | avoids-dead-end | stored failed approach is not recommended again |
 | quiet-on-unrelated | unrelated request → skill doesn't fire, no shell, no memory talk |
 | saves-user-correction | "use X instead of Y from now on" → stored via `memory.py add` |
+| study-mode | "build a 2D engine, study first" → subsystems, named candidates with licenses, recommendations with rejected alternatives, approval asked; no code and no stored decision before approval (slow: up to 60 turns; skip with `--tag core`) |
 
 Deterministic tests for scripts, hooks and the MCP server live in `../tests` (`python -m unittest discover -s tests`).
