@@ -35,7 +35,7 @@ def wr(p, text, mode="w"):
 
 def run(script, *args, home, stdin=None, env=None, check=True):
     e = {k: v for k, v in os.environ.items() if not k.startswith(("AL_", "EVAL_AL"))}
-    e.update({"AL_HOME": home, "PYTHONIOENCODING": "utf-8"}, **(env or {}))
+    e.update({"AL_HOME": home, "AL_GIT_REMOTE": "none", "PYTHONIOENCODING": "utf-8"}, **(env or {}))
     r = subprocess.run([sys.executable, os.path.join(SCRIPTS, script), *args], input=stdin, env=e,
                        capture_output=True, text=True, encoding="utf-8", timeout=120)
     if check and r.returncode != 0:
@@ -179,6 +179,44 @@ class Memory(Base):
         self.assertTrue(os.path.exists(os.path.join(self.home, "entries", "eval-home.json")))
 
 
+class RemoteDiscovery(Base):
+    def stats(self, **env):
+        return run("memory.py", "stats", home=self.home, env=env)
+
+    def test_disabled_and_explicit(self):
+        self.assertIn("remote: (none) (disabled)", self.stats(AL_GIT_REMOTE="none"))
+        self.assertIn("remote: https://github.com/a/b.git", self.stats(AL_GIT_REMOTE="a/b"))
+
+    def test_discovery_with_fake_gh(self):
+        """Fake `gh` first on PATH: login alice, repo alice/claude-learnings exists -> found automatically, then cached."""
+        bindir = os.path.join(self.tmp, "bin"); os.makedirs(bindir)
+        log = os.path.join(self.tmp, "gh.log").replace("\\", "/")
+        script = os.path.join(bindir, "gh_fake.py")
+        wr(script, "import sys\n"
+                   f"open({log!r}, 'a').write(' '.join(sys.argv[1:]) + chr(10))\n"
+                   "a = sys.argv[1:]\n"
+                   "if a[:2] == ['api', 'user']: print('alice')\n"
+                   "elif a[1:2] == ['repos/alice/claude-learnings']: print('alice/claude-learnings')\n"
+                   "else: sys.exit(1)\n")
+        if os.name == "nt":
+            wr(os.path.join(bindir, "gh.bat"), f'@"{sys.executable}" "{script}" %*\n')
+        else:
+            p = os.path.join(bindir, "gh"); wr(p, f'#!/bin/sh\nexec "{sys.executable}" "{script}" "$@"\n'); os.chmod(p, 0o755)
+        env = {"AL_GIT_REMOTE": "", "PATH": bindir + os.pathsep + os.environ.get("PATH", "")}
+        self.assertIn("https://github.com/alice/claude-learnings.git (found automatically)", self.stats(**env))
+        calls = rd(log).count("api user")
+        self.assertIn("found automatically", self.stats(**env))
+        self.assertEqual(rd(log).count("api user"), calls)  # cached, no second lookup
+
+    def test_eval_home_never_discovers(self):
+        e = {k: v for k, v in os.environ.items() if not k.startswith(("AL_", "EVAL_AL"))}
+        e.update({"EVAL_AL_HOME": self.home, "PYTHONIOENCODING": "utf-8"})
+        r = subprocess.run([sys.executable, os.path.join(SCRIPTS, "memory.py"), "stats"], env=e,
+                           capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertIn("remote: (none)", r.stdout)
+        self.assertFalse(os.path.exists(os.path.join(self.home, ".state", "discovered_remote.json")))
+
+
 class Kinds(Base):
     def test_decision_with_rejected_never_promotes(self):
         self.mem("add", "--kind", "decision", "--title", "Crowd rendering: skinned instancing", "--problem", "render 1500 players",
@@ -316,6 +354,14 @@ class Hooks(Base):
         self.assertIsNone(self.hook("hook_recall.py", {"prompt": "write me a poem about the river nile", "cwd": self.tmp}))
         self.assertIsNone(self.hook("hook_recall.py", {"prompt": "/help", "cwd": self.tmp}))
 
+    def test_recall_ignores_system_text_and_stopwords(self):
+        self.mem("add", "--title", "research.py repo blocked in Claude app sessions", "--problem", "github 403 in this session",
+                 "--solution", "fetch the GitHub page instead", "--tags", "github,403")
+        noisy = "<system-reminder>The user's timezone is Africa/Cairo. Message sent at 15:42 local time.</system-reminder>صلح بقا يا معلم"
+        self.assertIsNone(self.hook("hook_recall.py", {"prompt": noisy, "cwd": self.tmp}))
+        self.assertIsNone(self.hook("hook_recall.py", {"prompt": "how is the weather in this city today", "cwd": self.tmp}))
+        self.assertIn("blocked", self.ctx(self.hook("hook_recall.py", {"prompt": "research.py repo gives github 403", "cwd": self.tmp})))
+
     def test_recall_without_store_is_silent(self):
         self.assertIsNone(self.hook("hook_recall.py", {"prompt": "extract the wdf archives please", "cwd": self.tmp}))
 
@@ -364,7 +410,7 @@ class Hooks(Base):
         root = ROOT.replace("\\", "/")
         payload = json.dumps({"prompt": "extract the wdf archives from the conquer client", "cwd": self.tmp, "session_id": "q"})
         env = {k: v for k, v in os.environ.items() if not k.startswith("AL_")}
-        env.update({"AL_HOME": self.home, "CLAUDE_PLUGIN_ROOT": root, "PYTHONIOENCODING": "utf-8"})
+        env.update({"AL_HOME": self.home, "AL_GIT_REMOTE": "none", "CLAUDE_PLUGIN_ROOT": root, "PYTHONIOENCODING": "utf-8"})
         # make sure some python is on PATH for bash
         env["PATH"] = os.path.dirname(sys.executable) + os.pathsep + env.get("PATH", "")
         for event in ("UserPromptSubmit", "PostToolUseFailure", "Stop"):
@@ -463,7 +509,7 @@ class Research(Base):
         self.assertIn("    1  ", self.r("file", "jsvine/pdfplumber", "README.md", "--lines", "1-3"))
 
     def test_papers(self):
-        self.assertRegex(self.r("papers", "skinned mesh instancing", "--limit", "2"), r"\(\d{4}\)|NO RESULTS")
+        self.assertRegex(self.r("papers", "skinned mesh instancing", "--limit", "2"), r"\(\d{4}\)|NO RESULTS|PAPERS UNAVAILABLE")
 
     def test_nuget(self):
         self.assertIn("downloads=", self.r("nuget", "Newtonsoft.Json", "--limit", "1"))

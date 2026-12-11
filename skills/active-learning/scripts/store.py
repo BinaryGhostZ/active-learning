@@ -8,13 +8,14 @@ Layout of the store (home):
 
 Config precedence: env (AL_*) > <home>/config.json > <skill>/config.json > defaults.
 """
-import hashlib, json, math, os, re, subprocess, sys, tempfile, time, urllib.request
+import hashlib, json, math, os, re, shutil, subprocess, sys, tempfile, time, urllib.request
 from datetime import datetime, timezone
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULTS = {"home": "~/.claude/active-learning", "git_remote": "", "stale_days": 180,
             "promote_uses": 5, "promote_evolutions": 2, "sync_interval_min": 10,
-            "embed_url": "", "embed_model": "", "embed_min": 0.55, "max_age_months": 9}
+            "embed_url": "", "embed_model": "", "embed_min": 0.55, "max_age_months": 9,
+            "remote_name": "claude-learnings"}
 CONTENT = ("title", "problem", "solution", "commands", "check", "limits", "tags", "source", "scope", "errors", "rejected")
 KINDS = ("learning", "technique", "decision")  # only learnings go stale or graduate into skills
 STOP = {"the", "and", "for", "with", "from", "error", "errors", "exit", "code", "line", "file", "not", "was",
@@ -48,10 +49,48 @@ def config():
         if os.environ.get(env):
             cfg[k] = cast(os.environ[env])
     r = cfg["git_remote"].strip()
+    cfg["remote_source"] = "config" if r else "none"
+    if r.lower() in ("none", "off", "local"):
+        r = ""
+        cfg["remote_source"] = "disabled"
+    elif not r and not (os.environ.get("EVAL_AL_HOME") and not os.environ.get("AL_HOME")):  # eval runs never touch a real repo
+        r = discover_remote(cfg)
+        cfg["remote_source"] = "discovered" if r else "none"
     if r and re.fullmatch(r"[\w.-]+/[\w.-]+", r):  # owner/repo shorthand
         r = f"https://github.com/{r}.git"
     cfg["git_remote"] = r
     return cfg
+
+
+def discover_remote(cfg):
+    """No remote configured: use <your GitHub login>/<remote_name> if that repo exists. Cached 24h (hits and misses)."""
+    cache = os.path.join(cfg["home"], ".state", "discovered_remote.json")
+    c = _read_json(cache)
+    if c and time.time() - c.get("at", 0) < 86400:
+        return c.get("remote", "")
+
+    def run(exe, *args):
+        exe = shutil.which(exe)  # resolves gh.exe / gh.bat / gh on any OS
+        if not exe:
+            return ""
+        try:
+            p = subprocess.run([exe, *args], capture_output=True, text=True, timeout=8, encoding="utf-8", errors="replace")
+            return p.stdout.strip() if p.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            return ""
+    login = os.environ.get("AL_GITHUB_USER") or run("gh", "api", "user", "--jq", ".login")
+    remote = ""
+    if login:
+        url = f"https://github.com/{login}/{cfg['remote_name']}.git"
+        if run("gh", "api", f"repos/{login}/{cfg['remote_name']}", "--jq", ".full_name") or run("git", "ls-remote", url, "HEAD"):
+            remote = url
+    try:
+        os.makedirs(os.path.dirname(cache), exist_ok=True)
+        with open(cache, "w", encoding="utf-8") as f:
+            json.dump({"at": time.time(), "remote": remote, "login": login}, f)
+    except OSError:
+        pass
+    return remote
 
 
 CFG = config()
@@ -82,6 +121,24 @@ def tokens(s):
 
 def slug(s):
     return "-".join(tokens(s))[:48].strip("-") or "learning"
+
+
+QUERY_STOP = {
+    "the", "is", "are", "was", "be", "to", "of", "in", "on", "at", "for", "with", "from", "by", "and", "or", "an", "it",
+    "this", "that", "these", "those", "as", "if", "do", "does", "how", "what", "why", "can", "you", "me", "my", "we",
+    "our", "your", "please", "use", "using", "want", "need", "get", "make", "local", "time", "user", "message", "sent",
+    "في", "من", "على", "عن", "الى", "إلى", "مع", "ده", "دي", "دا", "يا", "انا", "أنا", "انت", "إنت", "احنا", "هو", "هي",
+    "ازاي", "إزاي", "ايه", "إيه", "عايز", "عاوز", "بتاع", "بتاعة", "بتاعت", "كدا", "كده", "بقا", "بقى", "لو", "ولا", "مش",
+}
+
+
+def query_tokens(s):
+    return [t for t in dict.fromkeys(tokens(s)) if t not in QUERY_STOP]
+
+
+def strip_reminders(text):
+    """Hosts may wrap system text into the prompt; never match on it."""
+    return re.sub(r"<system-reminder>[\s\S]*?</system-reminder>", " ", text or "")
 
 
 def tok_hit(q, words):
@@ -250,7 +307,8 @@ def semantic(query, entries):
 
 def search(query, scope=None, limit=5, include_forgotten=False, kind=None):
     """Return [(score, distinct_hits, entry)] best first. scope=None -> all scopes."""
-    q = list(dict.fromkeys(tokens(query)))
+    query = strip_reminders(query)
+    q = query_tokens(query)
     qerr = err_tokens(query)
     hits = []
     pool = [e for e in load_all() if (include_forgotten or e["status"] != "forgotten")

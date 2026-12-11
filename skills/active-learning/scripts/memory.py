@@ -188,7 +188,8 @@ def c_stats(a):
     by = {}
     for e in es: by[e["status"]] = by.get(e["status"], 0) + 1
     stale = sum(1 for e in es if any(f.startswith("STALE") for f in S.flags(e)))
-    print(f"home: {S.HOME}\nremote: {CFG['git_remote'] or '(none)'}\ntotal: {len(es)}  "
+    src = {"discovered": " (found automatically)", "disabled": " (disabled)"}.get(CFG.get("remote_source"), "")
+    print(f"home: {S.HOME}\nremote: {CFG['git_remote'] or '(none)'}{src}\ntotal: {len(es)}  "
           + "  ".join(f"{k}={v}" for k, v in sorted(by.items())) + f"  stale={stale}  "
           f"promote_due={sum(map(S.promote_due, es))}")
     for e in sorted(es, key=lambda e: -e["uses"])[:5]:
