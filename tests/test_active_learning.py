@@ -428,7 +428,7 @@ class Embeddings(Base):
             env = {"AL_EMBED_URL": f"http://127.0.0.1:{srv.server_port}/v1/embeddings", "AL_EMBED_MODEL": "fake"}
             self.assertIn("parse-conquer-wdf-archives", self.mem("search", q, "--scope", "all", env=env))
         finally:
-            srv.shutdown()
+            srv.shutdown(); srv.server_close()
         out = self.mem("search", "wdf", "--scope", "all", env={"AL_EMBED_URL": "http://127.0.0.1:9/v1/embeddings"})
         self.assertIn("parse-conquer-wdf-archives", out)
 
@@ -442,7 +442,9 @@ class Research(Base):
         self.assertRegex(self.r("repos", "pdf table extraction", "--lang", "python", "--limit", "2"), r"★\d+")
 
     def test_repo_health(self):
-        self.assertIn("default=", self.r("repo", "jsvine/pdfplumber"))
+        out = self.r("repo", "jsvine/pdfplumber")
+        self.assertRegex(out, r"\b(ACTIVE|AGING|COMPLETE|ABANDONED)\b")
+        self.assertIn("license: MIT", out)
 
     def test_npm(self):
         self.assertRegex(self.r("npm", "pdf", "--limit", "1"), r"\d+\.\d+")
