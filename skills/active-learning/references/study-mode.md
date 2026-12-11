@@ -76,7 +76,7 @@ Recommendation: <one choice> because <2-3 facts>. Rejected: <alt> - <reason>.
 Sources: <links>
 ```
 
-Ask the user to approve each recommendation (they may approve all at once). Only after approval:
+Ask the user to approve each recommendation with the question tool if one exists (one question per subsystem, recommended option first; they may approve all at once). A recommendation waiting for a measurement can be stored with `--status proposed`. Only after approval:
 ```
 memory.py add --kind decision --scope project --title "<subsystem>: <choice>" \
   --problem "<the question this decides>" --solution "<choice + why>" \

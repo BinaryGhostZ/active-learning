@@ -115,8 +115,21 @@ def days_since(iso):
 
 # ---- text helpers ---------------------------------------------------------
 
+AR_PREFIXES = ("وال", "بال", "كال", "فال", "لل", "ال")
+
+
+def norm(t):
+    """Arabic folding so 'اللاعيبة' matches 'لاعيبه': alef/hamza forms, ta marbuta, alef maqsura, diacritics, 'al-' prefixes."""
+    t = re.sub("[أإآٱ]", "ا", t).replace("ة", "ه").replace("ى", "ي")
+    t = re.sub("[\u064B-\u0652\u0640]", "", t)
+    for p in AR_PREFIXES:
+        if t.startswith(p) and len(t) - len(p) >= 3:
+            return t[len(p):]
+    return t
+
+
 def tokens(s):
-    return [t for t in re.findall(r"\w+", (s or "").lower()) if len(t) > 1]
+    return [norm(t) for t in re.findall(r"\w+", (s or "").lower()) if len(t) > 1]
 
 
 def slug(s):
@@ -130,6 +143,9 @@ QUERY_STOP = {
     "في", "من", "على", "عن", "الى", "إلى", "مع", "ده", "دي", "دا", "يا", "انا", "أنا", "انت", "إنت", "احنا", "هو", "هي",
     "ازاي", "إزاي", "ايه", "إيه", "عايز", "عاوز", "بتاع", "بتاعة", "بتاعت", "كدا", "كده", "بقا", "بقى", "لو", "ولا", "مش",
 }
+
+
+QUERY_STOP = {norm(w) for w in QUERY_STOP}
 
 
 def query_tokens(s):
@@ -339,6 +355,8 @@ def flags(e):
     if e["status"] == "failed":
         f.append("FAILED: known dead end, do not repeat" if e.get("kind", "learning") != "decision"
                  else "REVERSED: this decision was dropped")
+    if e["status"] == "proposed":
+        f.append("PROPOSED: not decided yet; it still needs its measurement or the user's approval")
     if e.get("kind", "learning") != "learning":
         return f
     if e["status"] == "active" and not e.get("verified_at"):
@@ -379,8 +397,12 @@ def merge_entry(a, b):
             seen.add(k); hist.append(h)
     m["history"] = hist
     ev = [h.get("event") for h in hist]
-    # counts = max(either side, what the merged history proves) so concurrent uses on two devices add up
-    m["uses"] = max(a.get("uses", 0), b.get("uses", 0), ev.count("use") + ev.count("evolve") + ev.count("add"))
+    # Counts come from the merged history when it has lifecycle events (exact, and concurrent uses on two devices
+    # add up); entries without such history (v0.1 migrations) keep the larger stored count.
+    if set(ev) & {"add", "add-failed", "add-proposed", "use", "evolve", "import"}:
+        m["uses"] = ev.count("use") + ev.count("evolve") + ev.count("add")
+    else:
+        m["uses"] = max(a.get("uses", 0), b.get("uses", 0))
     m["evolutions"] = max(a.get("evolutions", 0), b.get("evolutions", 0), ev.count("evolve"))
     m["errors"] = list(dict.fromkeys(a.get("errors", []) + b.get("errors", [])))
     for k in ("last_used", "verified_at", "updated"):
