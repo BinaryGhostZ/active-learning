@@ -83,6 +83,11 @@ class Memory(Base):
         self.mem("add", "--title", "فك ملفات الكلاينت", "--problem", "ملفات wdf", "--tags", "عربي")
         self.assertIn("فك ملفات الكلاينت", self.mem("search", "ملفات الكلاينت", "--scope", "all"))
 
+    def test_arabic_folding(self):
+        self.mem("add", "--title", "Crowd rendering plan", "--problem", "fps drops in big fights",
+                 "--tags", "زحمة,فايت,لاعيبة")
+        self.assertIn("crowd-rendering-plan", self.mem("search", "إزاي نرسم زحمة اللاعيبة في الفايت", "--scope", "all"))
+
     def test_lifecycle_and_promotion(self):
         self.add_wdf()
         i = "parse-conquer-wdf-archives"

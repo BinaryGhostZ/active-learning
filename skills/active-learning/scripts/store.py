@@ -115,8 +115,21 @@ def days_since(iso):
 
 # ---- text helpers ---------------------------------------------------------
 
+AR_PREFIXES = ("وال", "بال", "كال", "فال", "لل", "ال")
+
+
+def norm(t):
+    """Arabic folding so 'اللاعيبة' matches 'لاعيبه': alef/hamza forms, ta marbuta, alef maqsura, diacritics, 'al-' prefixes."""
+    t = re.sub("[أإآٱ]", "ا", t).replace("ة", "ه").replace("ى", "ي")
+    t = re.sub("[\u064B-\u0652\u0640]", "", t)
+    for p in AR_PREFIXES:
+        if t.startswith(p) and len(t) - len(p) >= 3:
+            return t[len(p):]
+    return t
+
+
 def tokens(s):
-    return [t for t in re.findall(r"\w+", (s or "").lower()) if len(t) > 1]
+    return [norm(t) for t in re.findall(r"\w+", (s or "").lower()) if len(t) > 1]
 
 
 def slug(s):
@@ -130,6 +143,9 @@ QUERY_STOP = {
     "في", "من", "على", "عن", "الى", "إلى", "مع", "ده", "دي", "دا", "يا", "انا", "أنا", "انت", "إنت", "احنا", "هو", "هي",
     "ازاي", "إزاي", "ايه", "إيه", "عايز", "عاوز", "بتاع", "بتاعة", "بتاعت", "كدا", "كده", "بقا", "بقى", "لو", "ولا", "مش",
 }
+
+
+QUERY_STOP = {norm(w) for w in QUERY_STOP}
 
 
 def query_tokens(s):
