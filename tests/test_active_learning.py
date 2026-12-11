@@ -509,7 +509,7 @@ class Research(Base):
         self.assertIn("    1  ", self.r("file", "jsvine/pdfplumber", "README.md", "--lines", "1-3"))
 
     def test_papers(self):
-        self.assertRegex(self.r("papers", "skinned mesh instancing", "--limit", "2"), r"\(\d{4}\)|NO RESULTS")
+        self.assertRegex(self.r("papers", "skinned mesh instancing", "--limit", "2"), r"\(\d{4}\)|NO RESULTS|PAPERS UNAVAILABLE")
 
     def test_nuget(self):
         self.assertIn("downloads=", self.r("nuget", "Newtonsoft.Json", "--limit", "1"))

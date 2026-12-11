@@ -8,7 +8,7 @@ Layout of the store (home):
 
 Config precedence: env (AL_*) > <home>/config.json > <skill>/config.json > defaults.
 """
-import hashlib, json, math, os, re, subprocess, sys, tempfile, time, urllib.request
+import hashlib, json, math, os, re, shutil, subprocess, sys, tempfile, time, urllib.request
 from datetime import datetime, timezone
 
 SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -69,9 +69,12 @@ def discover_remote(cfg):
     if c and time.time() - c.get("at", 0) < 86400:
         return c.get("remote", "")
 
-    def run(*cmd):
+    def run(exe, *args):
+        exe = shutil.which(exe)  # resolves gh.exe / gh.bat / gh on any OS
+        if not exe:
+            return ""
         try:
-            p = subprocess.run(cmd, capture_output=True, text=True, timeout=8, encoding="utf-8", errors="replace")
+            p = subprocess.run([exe, *args], capture_output=True, text=True, timeout=8, encoding="utf-8", errors="replace")
             return p.stdout.strip() if p.returncode == 0 else ""
         except (OSError, subprocess.SubprocessError):
             return ""

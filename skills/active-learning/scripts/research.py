@@ -249,7 +249,11 @@ def c_papers(a):
     url = "https://export.arxiv.org/api/query?" + urllib.parse.urlencode(
         {"search_query": "all:" + a.query, "max_results": a.limit, "sortBy": "relevance"})
     ns = {"a": "http://www.w3.org/2005/Atom"}
-    entries = ET.fromstring(http(url, raw=True)).findall("a:entry", ns)
+    try:
+        entries = ET.fromstring(http(url, raw=True)).findall("a:entry", ns)
+    except Exception as e:
+        print(f"PAPERS UNAVAILABLE (Semantic Scholar and arXiv did not answer: {e}). Use web search for papers instead.")
+        return
     for e in entries:
         print(f"{' '.join(e.findtext('a:title', '', ns).split())}  ({e.findtext('a:published', '', ns)[:4]})  arXiv"
               f"\n  {e.findtext('a:id', '', ns)}")
