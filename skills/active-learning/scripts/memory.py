@@ -31,7 +31,8 @@ def resolve_scope(v):
 
 
 def brief(e, score=None):
-    s = f"[{e['id']}] {e['status']} uses={e['uses']} evo={e['evolutions']} scope={e.get('scope', 'global')}"
+    k = e.get("kind", "learning")
+    s = f"[{e['id']}] {'' if k == 'learning' else k.upper() + ' '}{e['status']} uses={e['uses']} evo={e['evolutions']} scope={e.get('scope', 'global')}"
     if score is not None:
         s += f" score={score}"
     out = [s, f"  {e['title']}", f"  problem: {e['problem']}"]
@@ -47,6 +48,8 @@ def full(e):
     for k in ("check", "limits", "source", "skill_path"):
         if e.get(k):
             out.append(f"  {k}: {e[k]}")
+    if e.get("rejected"):
+        out.append("  rejected:\n" + "\n".join(f"    - {x}" for x in e["rejected"]))
     if e.get("errors"):
         out.append("  errors it fixes:\n" + "\n".join(f"    - {x[:160]}" for x in e["errors"]))
     out.append(f"  verified: {e.get('verified_at')}  last used: {e.get('last_used')}")
@@ -74,7 +77,7 @@ def c_sync(a):
 
 def c_search(a):
     S.sync(quiet=True)
-    hits = S.search(a.query, resolve_scope(a.scope), a.limit)
+    hits = S.search(a.query, resolve_scope(a.scope), a.limit, kind=a.kind)
     if not hits:
         n = len([e for e in S.load_all() if e["status"] != "forgotten"])
         print(f"NO MATCH ({n} learnings stored" + ("; run `index` and match by meaning)" if n else ")"))
@@ -105,7 +108,7 @@ def c_add(a):
     e = {"id": eid, "title": a.title, "problem": a.problem, "solution": a.solution or "", "commands": a.cmd or [],
          "check": a.check or "", "errors": a.error or [], "source": a.source or "",
          "tags": [x.strip() for x in (a.tags or "").split(",") if x.strip()], "limits": a.limits or "",
-         "scope": scope, "status": a.status, "uses": 1 if a.status == "active" else 0, "evolutions": 0,
+         "scope": scope, "kind": a.kind, "rejected": a.rejected or [], "status": a.status, "uses": 1 if a.status == "active" else 0, "evolutions": 0,
          "created": t, "updated": t, "last_used": t, "verified_at": t if a.status == "active" else None,
          "skill_path": None, "declined_at_uses": None}
     write(e, "add", a.note)
@@ -126,6 +129,7 @@ def c_evolve(a):
             e[k] = getattr(a, k)
     if a.cmd: e["commands"] = a.cmd
     if a.error: e["errors"] = list(dict.fromkeys(e.get("errors", []) + a.error))
+    if a.rejected: e["rejected"] = list(dict.fromkeys(e.get("rejected", []) + a.rejected))
     if a.tags: e["tags"] = list(dict.fromkeys(e.get("tags", []) + [x.strip() for x in a.tags.split(",") if x.strip()]))
     e["evolutions"] += 1; e["uses"] += 1; e["last_used"] = e["verified_at"] = now()
     if e["status"] == "failed": e["status"] = "active"
@@ -165,10 +169,10 @@ def c_forget(a):
 def c_list(a):
     S.sync(quiet=True)
     sc = resolve_scope(a.scope) if a.scope else None
-    es = [e for e in S.load_all() if e["status"] != "forgotten"
+    es = [e for e in S.load_all() if e["status"] != "forgotten" and (not a.kind or e.get("kind", "learning") == a.kind)
           and (not a.status or e["status"] == a.status) and (not sc or e.get("scope") in ("global", sc))]
     for e in sorted(es, key=lambda e: e.get("last_used") or "", reverse=True):
-        print(f"{e['id']:<40} {e['status']:<9} uses={e['uses']:<3} evo={e['evolutions']} "
+        print(f"{e['id']:<40} {e.get('kind', 'learning'):<9} {e['status']:<9} uses={e['uses']:<3} evo={e['evolutions']} "
               f"{e.get('scope', 'global'):<12} {e['title']}")
     if not es: print("EMPTY")
 
@@ -234,7 +238,7 @@ def c_scaffold(a):
 
 
 def c_export(a):
-    keep = ("id",) + S.CONTENT
+    keep = ("id", "kind") + S.CONTENT
     es = [{k: e.get(k) for k in keep} for e in S.load_all() if e["status"] in ("active", "promoted")
           and (not a.tag or a.tag in e.get("tags", [])) and (not a.scope or e.get("scope") == a.scope)]
     text = json.dumps({"active_learning_pack": 1, "exported": now(), "entries": es}, ensure_ascii=False, indent=2)
@@ -257,8 +261,8 @@ def c_import(a):
         if os.path.exists(p) and not a.force:
             continue
         t = now()
-        e = {**{k: x.get(k) or ([] if k in ("commands", "tags", "errors") else "") for k in S.CONTENT},
-             "id": x["id"], "scope": x.get("scope") or "global", "status": "active", "uses": 0, "evolutions": 0,
+        e = {**{k: x.get(k) or ([] if k in ("commands", "tags", "errors", "rejected") else "") for k in S.CONTENT},
+             "id": x["id"], "kind": x.get("kind") or "learning", "scope": x.get("scope") or "global", "status": "active", "uses": 0, "evolutions": 0,
              "created": t, "updated": t, "last_used": None, "verified_at": None, "skill_path": None,
              "declined_at_uses": None, "history": []}
         S.log(e, "import", os.path.basename(a.file))
@@ -280,6 +284,7 @@ def main():
     x = sub("init", c_init); x.add_argument("--remote", help="owner/repo or git URL; '' for local only")
     sub("sync", c_sync)
     x = sub("search", c_search, "query"); x.add_argument("--scope", default="auto"); x.add_argument("--limit", type=int, default=5)
+    x.add_argument("--kind", choices=S.KINDS)
     x = sub("index", c_index); x.add_argument("--scope", default="auto")
     sub("show", c_show, "id")
 
@@ -289,18 +294,21 @@ def main():
             x.add_argument("--title", required=True); x.add_argument("--problem", required=True)
             x.add_argument("--scope", default="global", help="global | project | <name>")
             x.add_argument("--status", choices=["active", "failed"], default="active"); x.add_argument("--id")
+            x.add_argument("--kind", choices=S.KINDS, default="learning",
+                           help="learning: what worked; technique: an approach/paper/book insight; decision: an architecture choice")
         else:
             x.add_argument("id")
         x.add_argument("--solution"); x.add_argument("--cmd", action="append")
         x.add_argument("--check", help="command that proves it works")
         x.add_argument("--error", action="append", help="error text this fixes / caused")
+        x.add_argument("--rejected", action="append", help="alternative considered and why it lost (repeatable)")
         x.add_argument("--source"); x.add_argument("--tags"); x.add_argument("--limits"); x.add_argument("--note")
 
     x = sub("use", c_use, "id"); x.add_argument("--note")
     x = sub("fail", c_fail, "id"); x.add_argument("--note", required=True); x.add_argument("--error", action="append")
     x = sub("verify", c_verify, "id"); x.add_argument("--broken", action="store_true"); x.add_argument("--note")
     sub("forget", c_forget, "id")
-    x = sub("list", c_list); x.add_argument("--status"); x.add_argument("--scope")
+    x = sub("list", c_list); x.add_argument("--status"); x.add_argument("--scope"); x.add_argument("--kind", choices=S.KINDS)
     sub("due", c_due); sub("stats", c_stats)
     x = sub("promote", c_promote, "id"); x.add_argument("--skill-path", required=True)
     sub("decline", c_decline, "id")

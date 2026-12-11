@@ -179,6 +179,90 @@ class Memory(Base):
         self.assertTrue(os.path.exists(os.path.join(self.home, "entries", "eval-home.json")))
 
 
+class Kinds(Base):
+    def test_decision_with_rejected_never_promotes(self):
+        self.mem("add", "--kind", "decision", "--title", "Crowd rendering: skinned instancing", "--problem", "render 1500 players",
+                 "--solution", "instancing keeps the look", "--rejected", "crowd mode - changes visuals", "--rejected", "impostors - standing only")
+        i = "crowd-rendering-skinned-instancing"
+        e = self.entry(i)
+        self.assertEqual((e["kind"], len(e["rejected"])), ("decision", 2))
+        for _ in range(6):
+            self.assertNotIn("PROMOTE", self.mem("use", i))
+        self.assertIn("DECISION", self.mem("search", "crowd rendering players", "--scope", "all"))
+        self.assertIn("crowd mode", self.mem("show", i))
+        self.mem("fail", i, "--note", "instancing broke wings")
+        self.assertIn("REVERSED", self.mem("search", "crowd rendering", "--scope", "all"))
+
+    def test_technique_never_stale(self):
+        self.mem("add", "--kind", "technique", "--title", "Interest sets for dense AOI", "--problem", "too many updates",
+                 "--source", "Donnybrook")
+        p = os.path.join(self.home, "entries", "interest-sets-for-dense-aoi.json")
+        e = json.loads(rd(p)); e["verified_at"] = "2015-01-01T00:00:00Z"; wr(p, json.dumps(e))
+        out = self.mem("search", "interest sets aoi", "--scope", "all")
+        self.assertIn("TECHNIQUE", out)
+        self.assertNotIn("STALE", out)
+
+    def test_kind_filters_and_pack_roundtrip(self):
+        self.add_wdf()
+        self.mem("add", "--kind", "decision", "--title", "Archive format: keep WDF", "--problem", "which archive format", "--tags", "wdf")
+        self.assertNotIn("parse-conquer", self.mem("search", "wdf", "--scope", "all", "--kind", "decision"))
+        self.assertIn("archive-format-keep-wdf", self.mem("list", "--kind", "decision"))
+        self.mem("export", "--out", os.path.join(self.tmp, "p.json"))
+        other = os.path.join(self.tmp, "o")
+        self.mem("import", os.path.join(self.tmp, "p.json"), home=other)
+        self.assertEqual(self.entry("archive-format-keep-wdf", other)["kind"], "decision")
+
+
+sys.path.insert(0, SCRIPTS)
+
+
+class Judgement(unittest.TestCase):
+    """Pure functions behind repo selection: no network."""
+    BASE = dict(archived=False, reply_days=30, release="v2.4", deprecated=False, advisories=0, stars=3000, forks=400,
+                contributors=40, created_days=3000, text="single-file image loader")
+
+    def v(self, **kw):
+        import research
+        return research.verdict({**self.BASE, **kw}, max_age_months=9)
+
+    def test_freshness_tiers(self):
+        import research
+        self.assertEqual(research.freshness(30, 9), (1.0, "ACTIVE"))
+        self.assertEqual(research.freshness(150, 9), (0.8, "ACTIVE"))
+        self.assertEqual(research.freshness(250, 9), (0.5, "AGING"))
+        self.assertEqual(research.freshness(300, 9)[1], "IDLE")
+        self.assertEqual(research.freshness(300, 12)[1], "AGING")
+
+    def test_complete_vs_abandoned(self):
+        self.assertEqual(self.v(push_days=400)[0], "COMPLETE")
+        self.assertEqual(self.v(push_days=400, text="a 3D game engine")[0], "ABANDONED")
+        self.assertEqual(self.v(push_days=400, reply_days=400)[0], "ABANDONED")
+        self.assertEqual(self.v(push_days=400, stars=50, forks=5)[0], "ABANDONED")
+        self.assertEqual(self.v(push_days=400, advisories=2)[0], "ABANDONED")
+        self.assertEqual(self.v(push_days=400, deprecated=True)[0], "ABANDONED")
+        self.assertEqual(self.v(push_days=400, release=None, created_days=200)[0], "ABANDONED")
+        self.assertEqual(self.v(push_days=5, archived=True)[0], "ABANDONED")
+        self.assertIn("unknown", " ".join(self.v(push_days=400, advisories=None)[2]))
+
+    def test_hype_flag(self):
+        self.assertIn("HYPE", " ".join(self.v(push_days=5, contributors=1)[2]))
+
+    def test_license_classes(self):
+        import research
+        self.assertIn("can reuse", research.license_class("MIT"))
+        self.assertIn("learn from it only", research.license_class("GPL-3.0"))
+        self.assertIn("library", research.license_class("LGPL-2.1"))
+        self.assertIn("read only", research.license_class(None))
+
+    def test_mcp_research_argv(self):
+        import mcp_server
+        self.assertEqual(mcp_server.argv("research", {"kind": "file", "query": "o/r", "path": "src/a.h", "lines": "1-50"}),
+                         ["research.py", "file", "o/r", "src/a.h", "--lines", "1-50"])
+        self.assertEqual(mcp_server.argv("research", {"kind": "tree", "query": "o/r", "path": "src", "depth": 3}),
+                         ["research.py", "tree", "o/r", "--path", "src", "--depth", "3"])
+        self.assertIn("--kind", mcp_server.argv("learning_add", {"title": "t", "problem": "p", "kind": "decision"}))
+
+
 @unittest.skipUnless(shutil.which("git"), "git not installed")
 class Sync(Base):
     def setUp(self):
@@ -344,7 +428,7 @@ class Embeddings(Base):
             env = {"AL_EMBED_URL": f"http://127.0.0.1:{srv.server_port}/v1/embeddings", "AL_EMBED_MODEL": "fake"}
             self.assertIn("parse-conquer-wdf-archives", self.mem("search", q, "--scope", "all", env=env))
         finally:
-            srv.shutdown()
+            srv.shutdown(); srv.server_close()
         out = self.mem("search", "wdf", "--scope", "all", env={"AL_EMBED_URL": "http://127.0.0.1:9/v1/embeddings"})
         self.assertIn("parse-conquer-wdf-archives", out)
 
@@ -358,7 +442,9 @@ class Research(Base):
         self.assertRegex(self.r("repos", "pdf table extraction", "--lang", "python", "--limit", "2"), r"★\d+")
 
     def test_repo_health(self):
-        self.assertIn("default=", self.r("repo", "jsvine/pdfplumber"))
+        out = self.r("repo", "jsvine/pdfplumber")
+        self.assertRegex(out, r"\b(ACTIVE|AGING|COMPLETE|ABANDONED)\b")
+        self.assertIn("license: MIT", out)
 
     def test_npm(self):
         self.assertRegex(self.r("npm", "pdf", "--limit", "1"), r"\d+\.\d+")
@@ -368,6 +454,16 @@ class Research(Base):
 
     def test_pypi(self):
         self.assertIn("pdfplumber", self.r("pypi", "pdfplumber"))
+
+    def test_repo_verdict(self):
+        self.assertRegex(self.r("repo", "jkuhlmann/cgltf"), r"\b(ACTIVE|AGING|COMPLETE|ABANDONED)\b")
+
+    def test_tree_and_file(self):
+        self.assertIn("files)", self.r("tree", "jsvine/pdfplumber", "--depth", "1"))
+        self.assertIn("    1  ", self.r("file", "jsvine/pdfplumber", "README.md", "--lines", "1-3"))
+
+    def test_papers(self):
+        self.assertRegex(self.r("papers", "skinned mesh instancing", "--limit", "2"), r"\(\d{4}\)|NO RESULTS")
 
     def test_nuget(self):
         self.assertIn("downloads=", self.r("nuget", "Newtonsoft.Json", "--limit", "1"))

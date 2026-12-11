@@ -7,5 +7,6 @@
   "sync_interval_min": 10,
   "embed_url": "",
   "embed_model": "",
-  "embed_min": 0.55
+  "embed_min": 0.55,
+  "max_age_months": 9
 }

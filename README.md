@@ -24,6 +24,10 @@
 | **بحث بالمعنى** | اختياري: embeddings من LM Studio أو Ollama على جهازك، تسأل بالعربي يلاقي الحل اللي اتسجّل بالإنجليزي |
 | **ذاكرة واحدة لكل الأدوات** | MCP server: Claude Desktop و Claude Code و Cursor و Codex بيشتغلوا على نفس الذاكرة |
 | **حذر من حلول الغير** | أي حاجة جاية من import متعلّمة `UNVERIFIED` لحد ما تشتغل فعلاً |
+| **Study mode** | قبل ما يبني حاجة كبيرة (engine، سيرفر، نظام جديد): يقسّمها لأنظمة، ويقارن توثيق Context7 وريبوهات مرجعية وأبحاث وكتب، ويطلع بقرار لكل نظام توافق عليه، وبعدين vertical slice |
+| **يختار الريبو صح** | الحداثة: أقل من 3 شهور كامل، 3–6 ×0.8، 6–9 `AGING`. أقدم من كده لازم يعدّي اختبار `COMPLETE` (حد بيرد، مستخدم، مستقر، مفيش ثغرات، مكتبة مش engine)، وإلا `ABANDONED`. والرخصة جنب كل مرشح |
+| **التقنيات مبتقدمش** | الأبحاث والكتب (GPU Gems، GDC، Donnybrook) مالهاش عمر، بس بيدوّر على اللي حل محلها |
+| **قرارات ملزمة** | `--kind decision` بالبدائل المرفوضة؛ أي session جديدة بتبني عليها بدل ما تعيد النقاش |
 | **يتحوّل لمهارة** | 5 استخدامات أو تطويرين → يقترح مهارة مستقلة، ويختبرها قبل ما يسلّمها |
 
 ## التثبيت
@@ -87,8 +91,8 @@ npx ctx7 setup --claude
 
 ## English
 
-A Claude skill + Claude Code plugin + MCP server that turns "I'm stuck" into a learning loop that persists:
-**recall** (auto-injected on every prompt, known errors matched on every tool failure) → **research** (Context7, GitHub repos/code/health, NuGet/npm/crates/PyPI) → **propose** with reasons, rejected alternatives, risks, isolated trial and exact commands → run **only after approval** → **persist** (local folder + your own git repo, conflict-free multi-device sync, secret redaction, project scoping, staleness checks) → **promote** to a verified standalone skill after 5 uses or 2 evolutions. A Stop hook asks Claude to save what it learned after a struggle; optional local embeddings (LM Studio/Ollama) give meaning-based, cross-language recall; the MCP server shares one store with Claude Desktop, Cursor, Codex and any MCP client.
+A Claude skill + Claude Code plugin + MCP server with two modes. **Stuck mode** turns "I'm stuck" into a learning loop that persists:
+**recall** (auto-injected on every prompt, known errors matched on every tool failure) → **research** (Context7, GitHub repos/code/health, NuGet/npm/crates/PyPI) → **propose** with reasons, rejected alternatives, risks, isolated trial and exact commands → run **only after approval** → **persist** (local folder + your own git repo, conflict-free multi-device sync, secret redaction, project scoping, staleness checks) → **promote** to a verified standalone skill after 5 uses or 2 evolutions. **Study mode** (before building something big) splits the work into subsystems, compares current docs, freshness-vetted reference repos (ACTIVE/AGING/COMPLETE/ABANDONED, license shown) and age-free techniques from papers and books, and ends in user-approved decisions stored as binding project memory, then a vertical slice. A Stop hook asks Claude to save what it learned after a struggle; optional local embeddings (LM Studio/Ollama) give meaning-based, cross-language recall; the MCP server shares one store with Claude Desktop, Cursor, Codex and any MCP client.
 
 ## Testing
 ```
@@ -110,7 +114,8 @@ skills/active-learning/
   config.json                defaults (home, git_remote, thresholds)
   scripts/store.py           storage, search, git sync + merge, redaction
   scripts/memory.py          CLI: stats init sync search index show add use evolve fail verify forget list due promote decline scaffold export import
-  scripts/research.py        repos code repo readme nuget npm crates pypi
+  references/study-mode.md   Study mode procedure (loaded only when needed)
+  scripts/research.py        repos repo tree file readme code papers nuget npm crates pypi
   scripts/hook_recall.py     prompt → matching learnings
   scripts/hook_failure.py    error → known fix / dead end / stuck nudge
   scripts/hook_stop.py       struggled + nothing saved → ask to persist once
