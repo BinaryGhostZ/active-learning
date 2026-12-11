@@ -231,6 +231,16 @@ class Kinds(Base):
         self.mem("fail", i, "--note", "instancing broke wings")
         self.assertIn("REVERSED", self.mem("search", "crowd rendering", "--scope", "all"))
 
+    def test_proposed_status(self):
+        self.mem("add", "--title", "Per-part skinned instancing", "--problem", "render 1500 players", "--status", "proposed")
+        i = "per-part-skinned-instancing"
+        self.assertIn("PROPOSED", self.mem("search", "skinned instancing players", "--scope", "all"))
+        self.assertEqual(self.entry(i)["uses"], 0)
+        self.assertIn("NONE", self.mem("due"))
+        self.mem("verify", i, "--note", "measured")
+        self.assertEqual(self.entry(i)["status"], "active")
+        self.assertNotIn("PROPOSED", self.mem("search", "skinned instancing players", "--scope", "all"))
+
     def test_technique_never_stale(self):
         self.mem("add", "--kind", "technique", "--title", "Interest sets for dense AOI", "--problem", "too many updates",
                  "--source", "Donnybrook")
@@ -322,6 +332,12 @@ class Sync(Base):
         self.assertEqual(self.entry("thing-one", self.a)["uses"], 3)
         self.assertEqual(self.entry("thing-one", self.b)["uses"], 3)
         self.assertNotIn("abcd1234efgh", json.dumps(self.entry("thing-one", self.b)))
+
+    def test_failed_add_is_not_a_use_after_sync(self):
+        self.m(self.a, "add", "--title", "Dead end thing", "--problem", "p", "--status", "failed", "--note", "nope")
+        self.m(self.b, "sync"); self.m(self.a, "sync")
+        self.assertEqual(self.entry("dead-end-thing", self.a)["uses"], 0)
+        self.assertEqual(self.entry("dead-end-thing", self.b)["uses"], 0)
 
     def test_forget_propagates(self):
         self.m(self.a, "add", "--title", "Secret thing", "--problem", "p")

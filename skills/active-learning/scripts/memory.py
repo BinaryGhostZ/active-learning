@@ -111,7 +111,7 @@ def c_add(a):
          "scope": scope, "kind": a.kind, "rejected": a.rejected or [], "status": a.status, "uses": 1 if a.status == "active" else 0, "evolutions": 0,
          "created": t, "updated": t, "last_used": t, "verified_at": t if a.status == "active" else None,
          "skill_path": None, "declined_at_uses": None}
-    write(e, "add", a.note)
+    write(e, {"active": "add", "failed": "add-failed", "proposed": "add-proposed"}[a.status], a.note)
     print(f"ADDED {eid} (scope={scope})")
 
 
@@ -132,7 +132,7 @@ def c_evolve(a):
     if a.rejected: e["rejected"] = list(dict.fromkeys(e.get("rejected", []) + a.rejected))
     if a.tags: e["tags"] = list(dict.fromkeys(e.get("tags", []) + [x.strip() for x in a.tags.split(",") if x.strip()]))
     e["evolutions"] += 1; e["uses"] += 1; e["last_used"] = e["verified_at"] = now()
-    if e["status"] == "failed": e["status"] = "active"
+    if e["status"] in ("failed", "proposed"): e["status"] = "active"
     write(e, "evolve", a.note)
     print(f"EVOLVED {e['id']} evolutions={e['evolutions']}"); hint(e)
 
@@ -151,7 +151,7 @@ def c_verify(a):
         e["status"] = "failed"
     else:
         e["verified_at"] = now()
-        if e["status"] == "failed": e["status"] = "active"
+        if e["status"] in ("failed", "proposed"): e["status"] = "active"
     write(e, "verify-broken" if a.broken else "verify", a.note)
     print(f"VERIFIED {e['id']} -> {e['status']}")
 
@@ -294,7 +294,8 @@ def main():
         if name == "add":
             x.add_argument("--title", required=True); x.add_argument("--problem", required=True)
             x.add_argument("--scope", default="global", help="global | project | <name>")
-            x.add_argument("--status", choices=["active", "failed"], default="active"); x.add_argument("--id")
+            x.add_argument("--status", choices=["active", "failed", "proposed"], default="active",
+                           help="proposed: researched but not yet measured/approved"); x.add_argument("--id")
             x.add_argument("--kind", choices=S.KINDS, default="learning",
                            help="learning: what worked; technique: an approach/paper/book insight; decision: an architecture choice")
         else:
