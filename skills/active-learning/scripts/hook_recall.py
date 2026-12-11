@@ -7,10 +7,10 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 def main():
     data = json.load(sys.stdin)
-    prompt = (data.get("prompt") or "")[:2000]
+    import store as S
+    prompt = S.strip_reminders(data.get("prompt") or "")[:2000]
     if len(prompt.strip()) < 12 or prompt.lstrip().startswith("/"):
         return
-    import store as S
     if not os.path.isdir(S.ENTRIES) and not S.CFG["git_remote"]:
         return
     S.sync(quiet=True)  # rate-limited by sync_interval_min

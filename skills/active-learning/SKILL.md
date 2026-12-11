@@ -25,7 +25,7 @@ Two layers, both on by default once configured:
 
 Run `memory.py stats` at the start of the first loop in a session. It shows `home` and `remote`.
 - `remote: (none)` and the user hasn't decided yet → ask once: "Back up learnings to a private GitHub repo so I never lose them?" On yes (it's a create action, so ask first): `gh repo create <user>/claude-learnings --private`, then `memory.py init --remote <user>/claude-learnings`.
-- In a cloud sandbox (Claude app), the local folder is temporary and the git remote is what persists. The remote must be in this skill's `config.json` (`"git_remote": "owner/repo"`). If sync reports `SYNC OFFLINE` or an auth error and a tool for attaching a GitHub repo exists (e.g. `add_repo`), attach the memory repo with push access, then `memory.py sync`.
+- In a cloud sandbox (Claude app), the local folder is temporary and the git remote is what persists. With no `git_remote` configured, the remote is found automatically: `<your GitHub login>/claude-learnings` if that repo exists (`stats` says "found automatically"; `"git_remote": "none"` turns this off). If sync reports `SYNC OFFLINE` or an auth error and a tool for attaching a GitHub repo exists (e.g. `add_repo`), attach the memory repo with push access, then `memory.py sync`.
 - No remote and no persistent disk → tell the user once that learnings won't survive this session.
 - If `learning_*` MCP tools are present (the `active-learning` MCP server), use them instead of the CLI: same store, same rules, and the store lives on the user's machine even when you run in the Claude app.
 
@@ -132,6 +132,7 @@ python3 $AL/memory.py add --title "<short>" --problem "<the wall line>" \
 ```
 - `--scope project` when it only makes sense in this repo (its formats, its build, its conventions); `global` otherwise.
 - Always add `--error` with the error line you hit before the fix; that's how the failure hook recognizes it next time.
+- If the user writes in another language, add 2-4 tags in their words too (e.g. `--tags "wdf,conquer,فك,ملفات"`): automatic recall matches words, so an Arabic question won't find an English-only entry.
 - Reused unchanged → `use <id>`. Reused with changes → `evolve <id> --solution ... --note "<what changed>"`.
 - Secrets are auto-redacted (`REDACTED n`), but never paste tokens, passwords or personal data on purpose.
 
