@@ -338,6 +338,35 @@ class Sync(Base):
         self.assertEqual(self.entry("thing-one", self.b)["uses"], 3)
         self.assertNotIn("abcd1234efgh", json.dumps(self.entry("thing-one", self.b)))
 
+    def log(self):
+        r = subprocess.run(["git", "--git-dir", self.remote, "log", "main", "--format=%s|%P|%an"], capture_output=True, text=True)
+        return [l.split("|") for l in r.stdout.splitlines()]
+
+    def test_commits_are_linear_and_named(self):
+        self.m(self.a, "add", "--title", "Thing one", "--problem", "p")
+        self.m(self.b, "sync")                      # fresh store: adopts remote history
+        self.m(self.b, "use", "thing-one")
+        self.m(self.a, "fail", "thing-one", "--note", "broke")  # A writes without syncing first: still linear
+        self.m(self.a, "use", "thing-one")  # same second as other events: message must still name the new event
+        log = self.log()
+        subjects = [s for s, _, _ in log]
+        self.assertTrue(any("add thing-one" in s for s in subjects), subjects)
+        self.assertTrue(any("use thing-one" in s for s in subjects), subjects)
+        self.assertTrue(any("fail thing-one" in s for s in subjects), subjects)
+        self.assertFalse([s for s, parents, _ in log if len(parents.split()) > 1], "no merge commits when writes don't overlap")
+        self.assertFalse([s for s in subjects if "local changes" in s])
+        self.assertTrue(os.path.exists(os.path.join(self.a, "README.md")))
+
+    def test_use_on_fresh_device_pulls_first(self):
+        self.m(self.a, "add", "--title", "Thing two", "--problem", "p")
+        self.assertIn("USED thing-two", self.m(self.b, "use", "thing-two"))
+
+    def test_uses_git_identity_when_set(self):
+        home_cfg = os.path.join(self.tmp, "gitcfg")
+        wr(home_cfg, "[user]\n\tname = Jason\n\temail = jason@example.com\n")
+        self.m(self.a, "add", "--title", "Ident thing", "--problem", "p", env={"GIT_CONFIG_GLOBAL": home_cfg})
+        self.assertEqual(self.log()[0][2], "Jason")
+
     def test_failed_add_is_not_a_use_after_sync(self):
         self.m(self.a, "add", "--title", "Dead end thing", "--problem", "p", "--status", "failed", "--note", "nope")
         self.m(self.b, "sync"); self.m(self.a, "sync")

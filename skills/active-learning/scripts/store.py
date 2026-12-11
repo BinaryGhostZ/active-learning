@@ -241,6 +241,9 @@ def load_all():
 
 def get(eid):
     e = _read_json(os.path.join(ENTRIES, eid + ".json"))
+    if not e and CFG["git_remote"]:  # maybe written on another device: pull once and look again
+        sync(force=True, quiet=True)
+        e = _read_json(os.path.join(ENTRIES, eid + ".json"))
     if not e:
         sys.exit(f"no entry: {eid}")
     return e
@@ -263,6 +266,12 @@ def reindex():
     gi = os.path.join(HOME, ".gitignore")
     if not os.path.exists(gi):
         _write(gi, ".state/\n*.tmp\nlearnings.json.migrated\n")
+    rd = os.path.join(HOME, "README.md")
+    if not os.path.exists(rd):
+        _write(rd, "# Learnings\n\nMemory of the [active-learning](https://github.com/BinaryGhostZ/active-learning) skill: "
+                   "what worked, what failed, techniques and project decisions, one JSON file per entry in `entries/`. "
+                   "Written and synced by the skill; see [INDEX.md](INDEX.md) for the list. Edit through the skill "
+                   "(`memory.py`), not by hand, so merges across devices stay correct.\n")
 
 
 def log(e, event, note=None):
@@ -420,8 +429,63 @@ def merge_entry(a, b):
     return m
 
 
+EVENT_WORD = {"add": "add", "add-failed": "dead end", "add-proposed": "propose", "use": "use", "evolve": "evolve",
+              "fail": "fail", "verify": "verify", "verify-broken": "broken", "forget": "forget", "promote": "promote",
+              "decline-promote": "decline", "import": "import"}
+
+
+def _ident():
+    """The user's own git identity (so their commit signing applies) when set, else a neutral one."""
+    _, name = _git("config", "--get", "user.name")
+    _, email = _git("config", "--get", "user.email")
+    if name.strip() and email.strip() and "\n" not in name + email:
+        return ()
+    return ("-c", "user.name=active-learning", "-c", "user.email=active-learning@localhost")
+
+
+def _commit(prefix="learnings"):
+    """Stage everything and commit with a message naming what changed. Returns True if a commit was made."""
+    _git("add", "-A")
+    _, st = _git("diff", "--cached", "--name-only")
+    paths = [p for p in st.splitlines() if p]
+    if not paths:
+        return False
+    parts = []
+    for p in paths:
+        if p.startswith("entries/") and p.endswith(".json"):
+            e = _read_json(os.path.join(HOME, p))
+            if not e:
+                parts.append(f"remove {os.path.basename(p)[:-5]}")
+                continue
+            c, old = _git("show", f"HEAD:{p}")
+            try:
+                seen = {h.get("eid") for h in json.loads(old).get("history", [])} if c == 0 else set()
+            except ValueError:
+                seen = set()
+            new = [h.get("event") for h in e.get("history", []) if h.get("eid") not in seen]
+            words = list(dict.fromkeys(EVENT_WORD.get(x, x) for x in new if x)) or \
+                ["forget" if e.get("status") == "forgotten" else "update"]
+            parts.append(f"{'+'.join(words)} {e['id']}")
+    msg = "; ".join(sorted(parts)[:6]) + (f" (+{len(parts) - 6} more)" if len(parts) > 6 else "") or "index"
+    code, _ = _git(*_ident(), "commit", "-q", "-m", f"{prefix}: {msg}")
+    return code == 0
+
+
+def _remote_entries():
+    _, names = _git("ls-tree", "--name-only", "origin/main", "entries/")
+    for path in filter(None, names.splitlines()):
+        if path.endswith(".json"):
+            c, txt = _git("show", f"origin/main:{path}")
+            try:
+                e = json.loads(txt) if c == 0 else None
+            except ValueError:
+                e = None
+            if e:
+                yield path, e
+
+
 def sync(force=False, quiet=False):
-    """Pull+merge+push when git_remote is set. Returns a status word."""
+    """Pull, merge field by field, push, when git_remote is set. Linear history unless two places wrote at once."""
     remote = CFG["git_remote"]
     if not remote:
         return "LOCAL"
@@ -437,41 +501,55 @@ def sync(force=False, quiet=False):
     else:
         _git("remote", "set-url", "origin", remote)
     reindex()
-    ident = ("-c", "user.name=active-learning", "-c", "user.email=active-learning@localhost")
-    _git("add", "-A")
-    _git(*ident, "commit", "-q", "-m", "learnings: local changes")
+    unborn = _git("rev-parse", "-q", "--verify", "HEAD")[0] != 0
+
+    def say(word, detail=""):
+        if not quiet:
+            print(word + (f" {detail}" if detail else ""))
+        return word
+
     code, out = _git("fetch", "-q", "origin", "main", timeout=20)
     remote_has_main = code == 0
     if code != 0 and "couldn't find remote ref" not in out:
-        if not quiet:
-            print(f"SYNC OFFLINE (kept locally): {out.splitlines()[-1] if out else 'fetch failed'}")
-        return "OFFLINE"
-    if remote_has_main:
-        _, names = _git("ls-tree", "--name-only", "origin/main", "entries/")
-        for path in filter(None, names.splitlines()):
-            if not path.endswith(".json"):
-                continue
-            c, txt = _git("show", f"origin/main:{path}")
-            try:
-                theirs = json.loads(txt) if c == 0 else None
-            except ValueError:
-                theirs = None
-            if not theirs:
-                continue
+        _commit()
+        return say("SYNC OFFLINE", f"(kept locally): {out.splitlines()[-1] if out else 'fetch failed'}")
+
+    if remote_has_main and unborn:
+        # fresh store (new machine or cloud sandbox): start from the remote history, then lay local entries on top
+        local = {e["id"]: e for e in load_all()}
+        _git("checkout", "-q", "-f", "-B", "main", "origin/main")
+        for eid, mine in local.items():
+            theirs = _read_json(os.path.join(ENTRIES, eid + ".json"))
+            save(merge_entry(mine, theirs) if theirs else mine, index=False)
+        reindex()
+        _commit()
+    elif remote_has_main and _git("merge-base", "--is-ancestor", "HEAD", "origin/main")[0] == 0:
+        # nothing unpushed: lay our uncommitted edits on top of the remote tip -> one linear commit
+        for path, theirs in _remote_entries():
             mine = _read_json(os.path.join(HOME, path))
             merged = merge_entry(mine, theirs) if mine else theirs
             if merged != mine:
                 save(merged, index=False)
+        _git("reset", "-q", "origin/main")
         reindex()
-        _git("add", "-A")
-        _git(*ident, "commit", "-q", "-m", "learnings: merge remote")
-        _git(*ident, "merge", "-q", "-s", "ours", "--allow-unrelated-histories", "-m", "learnings: sync", "origin/main")
-    code, out = _git("push", "-q", "origin", "HEAD:main", timeout=30)
+        _commit()
+    else:
+        _commit()
+        if remote_has_main and _git("merge-base", "--is-ancestor", "origin/main", "HEAD")[0] != 0:
+            # diverged (an offline commit here and new commits there): merge field by field
+            for path, theirs in _remote_entries():
+                mine = _read_json(os.path.join(HOME, path))
+                merged = merge_entry(mine, theirs) if mine else theirs
+                if merged != mine:
+                    save(merged, index=False)
+            reindex()
+            _commit("merge")
+            _git(*_ident(), "merge", "-q", "-s", "ours", "--allow-unrelated-histories",
+                 "-m", "learnings: sync with remote", "origin/main")
     open(stamp, "w").close()
+    if remote_has_main and _git("merge-base", "--is-ancestor", "HEAD", "origin/main")[0] == 0:
+        return say("SYNCED")  # nothing of ours to send
+    code, out = _git("push", "-q", "origin", "HEAD:main", timeout=30)
     if code != 0:
-        if not quiet:
-            print(f"SYNC PUSH FAILED (kept locally, retried next sync): {out.splitlines()[-1] if out else ''}")
-        return "PUSH_FAILED"
-    if not quiet:
-        print("SYNCED")
-    return "SYNCED"
+        return say("SYNC PUSH FAILED", f"(kept locally, retried next sync): {out.splitlines()[-1] if out else ''}")
+    return say("SYNCED")
